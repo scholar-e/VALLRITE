@@ -313,3 +313,25 @@ worse), not significant. Each 10 extra paths lowers the oracle by ~0.6-1.1
 points but the chosen WER by only ~0.1-0.3; the two scorers differ by
 <= 0.1 point. Every fit put the LM weight at the grid's top (1.0); the
 corrector work found a wider LM grid didn't help at 20 paths.
+
+## Learned reranker, 2026-11-29
+
+`CompetitiveWordDecoder/learned_reranker.py` on the 50-path candidates (19.0
+distinct sentences per clip): softmax over a clip's candidates, linear or
+16-unit MLP, 19 features (hand-grid evidence, both LM scores, per-word and
+per-phone terms, path count, best path/decoder scores, phone-count gap and
+consensus with the other candidates), trained to minimise expected word
+errors. 10-fold cross-validation on test-select; the hand grid was refitted
+on the same folds. CPU only, 5 min. `checkpoints/learned-reranker-20261128/`.
+
+| CV test-select WER | L2 1e-4 | 1e-3 | 1e-2 | 1e-1 |
+| --- | ---: | ---: | ---: | ---: |
+| Linear | 33.57% | 33.59% | 34.55% | 35.23% |
+| MLP | 38.49% | **33.43%** | 34.45% | 35.31% |
+| Hand grid (5 weights) | 33.47% | | | |
+
+Chosen: MLP, L2 1e-3, refitted on all of test-select. Test-report 33.02%:
+-0.10 points vs the 50-path hand grid (CI -0.76 to +0.55, 73 better, 73
+worse), -0.64 vs 20 paths + 9B (CI -1.27 to 0.00). A tie with the hand grid:
+with 660 tuning clips, the extra features carry no selection signal the five
+hand weights miss. The 7-point oracle gap is not reachable from these scores.
