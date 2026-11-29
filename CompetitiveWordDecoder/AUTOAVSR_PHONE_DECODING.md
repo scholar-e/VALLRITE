@@ -290,3 +290,26 @@ rescoring), 20 -> 50 is -1.1, 50 -> 256 another -1.5. No knee; the useful
 count is set by decoder cost (~1.2 min per 5 paths per half on the 9B) and by
 whether rescoring can pick the extra candidates. `tools/run-paths50-lm35b`
 measures that for 20/30/40/50 paths.
+
+## 50 phone paths and a 35B sentence scorer, 2026-11-28
+
+`tools/run-paths50-lm35b`: 50 head C paths per clip (paths 1-20 identical to
+the old export, so their 9B epoch-1 decodes were reused; paths 21-50 decoded
+in 45 min). Every sentence (25,266) was scored by Qwen3.5-9B-Base and by
+LM Studio's Qwen3.6-35B-A3B Q4_K_M GGUF through the bundled llama-server
+(token-ID grammar forcing, 48 min). Rescoring was fitted on test-select for
+each path count and scorer; only the winner was scored on test-report.
+`checkpoints/paths50-lm35b-20261128/`.
+
+| Test-select WER | 20 paths | 30 | 40 | 50 |
+| --- | ---: | ---: | ---: | ---: |
+| Rescoring + 9B score | 33.79% | 33.47% | 33.45% | 33.37% |
+| Rescoring + 35B score | 33.91% | 33.55% | 33.35% | **33.33%** |
+| Oracle of the candidates | 28.44% | 27.30% | 26.68% | 26.14% |
+
+Selected: 50 paths + 35B score. Test-report **33.12%** against 33.66% for
+20 paths + 9B: -0.53 points, 95% CI -1.13 to +0.06 (68 clips better, 50
+worse), not significant. Each 10 extra paths lowers the oracle by ~0.6-1.1
+points but the chosen WER by only ~0.1-0.3; the two scorers differ by
+<= 0.1 point. Every fit put the LM weight at the grid's top (1.0); the
+corrector work found a wider LM grid didn't help at 20 paths.
