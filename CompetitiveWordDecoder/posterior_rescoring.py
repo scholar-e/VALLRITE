@@ -71,16 +71,20 @@ def sentence_groups(candidates: list[dict], log_probabilities: torch.Tensor,
     for index, item in enumerate(candidates):
         key = tuple(words(item["text"]))
         groups.setdefault(key, []).append(
-            (index, item["phone_path_log_score"] + item["decoder_log_probability"]))
+            (index, item["phone_path_log_score"] + item["decoder_log_probability"], item))
     result = []
     for key, entries in groups.items():
         phones, unknown, _ = transcript_phones(" ".join(key))
         result.append({
             "words": list(key), "first_index": entries[0][0],
             "ctc": ctc_log_likelihood(log_probabilities, [PHONE_TO_ID[p] for p in phones]),
-            "ranker": logsumexp([value for _, value in entries]),
+            "ranker": logsumexp([value for _, value, _ in entries]),
             "words_count": len(key), "unknown": len(unknown),
             "lm": lm_scores[" ".join(key)] if lm_scores and key else 0.0,
+            # extra evidence for learned_reranker.py
+            "paths": len(entries), "phones": len(phones),
+            "best_path": max(e["phone_path_log_score"] for _, _, e in entries),
+            "best_decoder": max(e["decoder_log_probability"] for _, _, e in entries),
         })
     return result
 
