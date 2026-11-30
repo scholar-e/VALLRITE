@@ -1,0 +1,55 @@
+#!/usr/bin/env bash
+# Train a phone-to-text decoder, then run the standard 20-path head C pipeline with it: decode and rank the
+# 20 phone paths (4 chunks x 5) on both test halves, score every sentence with Qwen3.5-9B-Base, refit
+# rescoring on test-select, score test-report once, and compare with a baseline selection file.
+# Usage: tools/run-decoder-20paths ADAPTER_DIR BASELINE_SELECTED_JSONL -- TRAIN_ARGS...
+# Resumable: finished steps are skipped (an existing adapter skips training).
+set -euo pipefail
+cd /home/elinzi/Coding/VALLRITE
+A=$1 BASELINE=$2; shift 3
+PY=.venv-qwen/bin/python
+P=$A-pipeline
+SRC=checkpoints/posterior-headC-20261106/phones20
+
+if ! test -f "$A/adapter/adapter_model.safetensors"; then
+  timeout --signal=TERM --kill-after=300s 15000 tools/with-vpa-gpu $PY -m CompetitiveWordDecoder.train_vallr_clean \
+    "$@" --output "$A" > "$A.stdout" 2>&1
+  test -f "$A/adapter/adapter_model.safetensors" || { echo "training stopped before saving an adapter"; tail -5 "$A/train.log"; exit 1; }
+fi
+grep -o "step=[0-9]*/[0-9]*" "$A/train.log" | tail -1
+
+for half in select report; do
+  for k in 0 1 2 3; do
+    D=$P/phones20/$half/decode$k; mkdir -p "$D"
+    test -f "$D/visual/metrics.json" || timeout --signal=TERM --kill-after=60s 5400 tools/with-vpa-gpu $PY \
+      -m CompetitiveWordDecoder.evaluate_llama_visual --hypotheses $SRC/$half/chunk$k.jsonl \
+      --adapter "$A/adapter" --output "$D/visual" > "$D/visual.log" 2>&1
+    test -f "$D/ranked/scores.jsonl" || timeout --signal=TERM --kill-after=60s 3600 tools/with-vpa-gpu $PY \
+      -m CompetitiveWordDecoder.evaluate_probability_ranker --hypotheses $SRC/$half/chunk$k.jsonl \
+      --decoder-report "$D/visual/metrics.json" --adapter "$A/adapter" --output "$D/ranked" > "$D/ranked.log" 2>&1
+  done
+done
+
+SEL=$(echo $P/phones20/select/decode{0,1,2,3}/ranked/scores.jsonl)
+REP=$(echo $P/phones20/report/decode{0,1,2,3}/ranked/scores.jsonl)
+test -f "$P/lm-scores.jsonl" || timeout --signal=TERM --kill-after=30s 1800 tools/with-vpa-gpu $PY \
+  -m CompetitiveWordDecoder.lm_sentence_scores --scores $SEL $REP --output "$P/lm-scores.jsonl" > "$P/lm-scores.log" 2>&1
+test -f "$P/rescored/metrics.json" || timeout 3600 $PY -m CompetitiveWordDecoder.posterior_rescoring \
+  --head checkpoints/autoavsr-phone-C-masked-20261106/best.pt --features checkpoints/autoavsr-features-20261102/test \
+  --select-scores $SEL --select-hypotheses $SRC/select/phone-hypotheses.jsonl \
+  --report-scores $REP --report-hypotheses $SRC/report/phone-hypotheses.jsonl \
+  --lm-scores "$P/lm-scores.jsonl" --output "$P/rescored" > "$P/rescore.stdout" 2>&1
+grep "Fitted\|test_select\|test_report" "$P/rescore.stdout" | sed 's/.*INFO //' | cut -c1-300
+
+$PY - "$BASELINE" "$P/rescored/test-report-selected.jsonl" <<'PY'
+import json, random, sys
+from CompetitiveWordDecoder.train_vallr_clean import edit_distance
+old, new = ({json.loads(l)["clip_id"]: json.loads(l) for l in open(p)} for p in sys.argv[1:3])
+d, n = [], 0
+for i in sorted(old):
+    ref = new[i]["reference"].split(); n += len(ref)
+    d.append(edit_distance(ref, new[i]["text"].split()) - edit_distance(ref, old[i]["text"].split()))
+rng = random.Random(0); b = sorted(sum(d[rng.randrange(len(d))] for _ in d) / n for _ in range(10000))
+print(f"test-report vs {sys.argv[1]}: {100*sum(d)/n:+.2f} pts, 95% CI [{100*b[250]:+.2f}, {100*b[9750]:+.2f}], "
+      f"better {sum(x < 0 for x in d)}, worse {sum(x > 0 for x in d)}")
+PY

@@ -421,8 +421,7 @@ def _main(guard_stack):
     model = AutoModelForCausalLM.from_pretrained(args.model, revision=revision, cache_dir=cache,
                                                dtype=torch.bfloat16 if args.visual_families or args.visual_errors or args.prepared_rows else torch.float16,
                                                attn_implementation="sdpa")
-    if args.model != MODEL:
-        model.cuda()  # mean resizing of a 248k-token vocabulary is far cheaper on the GPU than the CPU
+    model.cuda()  # mean resizing on the CPU once hit 95 °C (thermal kill); the GPU does it in seconds
     model.resize_token_embeddings(len(tokenizer))
     if args.evaluate_only:
         model = PeftModel.from_pretrained(model, args.output / "adapter").cuda()

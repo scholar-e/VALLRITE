@@ -335,3 +335,22 @@ Chosen: MLP, L2 1e-3, refitted on all of test-select. Test-report 33.02%:
 worse), -0.64 vs 20 paths + 9B (CI -1.27 to 0.00). A tie with the hand grid:
 with 660 tuning clips, the extra features carry no selection signal the five
 hand weights miss. The 7-point oracle gap is not reachable from these scores.
+
+## Size or data? 3B on the 9B's training rows, 2026-11-29
+
+The 9B decoder changed two things at once: a bigger model and new head C matched-noise rows
+(`datasets/decoder-training/matched-noise-headC-20261126`, 24k rows). To separate them, Llama-3.2-3B was
+continued from the VALLR end-of-answer adapter on those same rows (1 epoch, lr 2e-5, 61 min), then run through
+the same 20-path pipeline with the Qwen3.5-9B sentence score (`tools/run-decoder-20paths`,
+`checkpoints/decoder-3b-headC-20261129{,-pipeline}`). It also differs from the old 3B in training on 24k rows
+instead of 12k.
+
+| test-report WER | top path | decoder ranker | rescored | oracle@20 |
+|---|---|---|---|---|
+| old 3B + LM score | 41.13% | 38.01% | 35.24% | 29.16% |
+| 3B on head C rows + LM score | 40.09% | 37.68% | **35.09%** | 28.91% |
+| 9B on head C rows + LM score | 38.32% | 35.67% | 33.66% | 27.14% |
+
+Against the old 3B the new rows give -0.14 pts (95% CI -0.70 to +0.43; better 56 clips, worse 46): about 1 pt
+better before rescoring, but the LM rescoring already recovered most of it. Against the 9B the new 3B is
++1.44 pts (CI +0.58 to +2.30; better 72, worse 112). The 9B's gain came from model size, not the matched rows.
