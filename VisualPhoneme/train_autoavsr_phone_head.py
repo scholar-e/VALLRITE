@@ -129,6 +129,11 @@ class PhoneHead(nn.Module):
 
     def forward(self, features: torch.Tensor, lengths: torch.Tensor) -> torch.Tensor:
         """[batch,time,width], frame lengths -> [batch,time*upsample,classes] log probs."""
+        logits = self.linear(self.hidden(features, lengths))
+        return logits.reshape(features.shape[0], -1, self.classes).log_softmax(-1)
+
+    def hidden(self, features: torch.Tensor, lengths: torch.Tensor) -> torch.Tensor:
+        """Per-frame states before the phone projection: [batch,time,hidden]."""
         if self.layer_logits is not None:
             features = (features * self.layer_logits.softmax(0)[:, None]).sum(2)
         x = self.dropout(features)
@@ -136,8 +141,7 @@ class PhoneHead(nn.Module):
             padding = (torch.arange(x.shape[1], device=x.device)[None, :]
                        >= lengths.to(x.device)[:, None])
             x = self.context(self.project(x), src_key_padding_mask=padding)
-        logits = self.linear(x)
-        return logits.reshape(features.shape[0], -1, self.classes).log_softmax(-1)
+        return x
 
 
 class Split:

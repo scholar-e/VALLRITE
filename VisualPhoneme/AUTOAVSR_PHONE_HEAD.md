@@ -183,3 +183,21 @@ follows head C's recipe. `checkpoints/autoavsr-phone-C-layers-20261126/`.
 A tie. The learned weights are 0.018 / 0.018 / 0.023 / **0.941**: the head
 chooses the final block, so earlier blocks do not hold phone detail the final
 one loses.
+
+## Phone attention decoder, 2026-11-30
+
+`VisualPhoneme/train_phone_attention.py`: head C's context transformer (initialised from its checkpoint) plus a
+4-layer, width-512 transformer decoder that writes phones left to right while attending to every frame; 0.3 CTC +
+0.7 attention loss (label smoothing 0.1), head C's time masks, 20,000 steps (~55 min, best = last step). Decoding
+is a joint CTC/attention beam search (weight 0.3 CTC, beam 20, CTC prefix scoring) that writes 20-best
+`phone-hypotheses.jsonl` (`checkpoints/phone-attention-20261130/{select,report}`), ~1 min per half.
+
+| PER | top path | oracle@5 | oracle@20 |
+|---|---|---|---|
+| head C, test-select | 26.72% | 24.37% | 22.64% |
+| attention, test-select | 26.04% | 23.00% | 21.26% |
+| head C, test-report | 26.43% | 24.03% | 22.10% |
+| attention, test-report | 25.75% | 22.43% | 20.38% |
+
+Greedy attention alone (26.96% select) only matches head C greedy (26.90%); the gain comes from joint decoding,
+and is larger deeper in the list (oracle@20 -1.4 to -1.7) than at the top (-0.7). Word-level effect untested.
