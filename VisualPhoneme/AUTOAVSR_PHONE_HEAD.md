@@ -207,3 +207,15 @@ Continuing from the 20,000-step checkpoint (`--resume`, fresh warmup + cosine at
 27.3% and 28.2% while training loss kept falling, stopped at step 16,000, and the selected step 6,000 decodes worse
 (joint beam 26.35% select / 25.99% report, oracle@20 21.38% / 20.89%). The first run, which ended with the
 learning rate decayed to zero, is the plateau; more steps overfit the encoder-seen training features.
+
+Word level (`SOURCE=checkpoints/phone-attention-20261130 PIPELINE=checkpoints/phone-attention-20261130-pipeline9b
+tools/run-decoder-20paths checkpoints/decoder-qwen9b-headC-20261126 ...`): the attention decoder's 20 paths through
+the unchanged 9B decoder, Qwen3.5-9B sentence score and rescoring fitted on test-select.
+
+| test-report WER | top path | decoder ranker | rescored | oracle@20 |
+|---|---|---|---|---|
+| head C paths | 38.32% | 35.67% | 33.66% | 27.14% |
+| attention paths | 37.70% | 36.61% | 33.76% | 26.83% |
+
++0.10 pts vs head C paths (95% CI -0.82 to +1.03; better 110 clips, worse 120): a tie. The phone gains show up
+at the top path and slightly in the oracle, but rescoring recovers as much from head C's paths.

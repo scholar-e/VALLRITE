@@ -8,8 +8,8 @@ set -euo pipefail
 cd /home/elinzi/Coding/VALLRITE
 A=$1 BASELINE=$2; shift 3
 PY=.venv-qwen/bin/python
-P=$A-pipeline
-SRC=checkpoints/posterior-headC-20261106/phones20
+P=${PIPELINE:-$A-pipeline}
+SRC=${SOURCE:-checkpoints/posterior-headC-20261106/phones20}  # dir with {select,report}/chunk0-3.jsonl + phone-hypotheses.jsonl
 
 if ! test -f "$A/adapter/adapter_model.safetensors"; then
   timeout --signal=TERM --kill-after=300s 15000 tools/with-vpa-gpu $PY -m CompetitiveWordDecoder.train_vallr_clean \
