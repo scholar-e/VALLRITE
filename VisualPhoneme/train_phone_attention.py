@@ -22,6 +22,7 @@ from torch.nn import functional as F
 
 from VisualPhoneme.data import PHONEMES
 from VisualPhoneme.evaluate_autoavsr_ctc import edit_counts
+from VisualPhoneme.atomic_io import atomic_save, atomic_write_text
 from VisualPhoneme.thermal import ThermalGuard
 from VisualPhoneme.train_autoavsr_phone_head import CLASSES, PhoneHead, Split, build_head, greedy_phones, time_mask
 
@@ -167,7 +168,9 @@ def export(model: PhoneAttention, split: Split, indices: list[int], output: Path
     model.eval()
     output.mkdir(parents=True, exist_ok=True)
     rows, results = [split.rows[i] for i in indices], []
-    with (output / "phone-hypotheses.jsonl").open("w") as handle:
+    hypotheses_path = output / "phone-hypotheses.jsonl"
+    temporary = hypotheses_path.with_name(hypotheses_path.name + ".tmp")
+    with temporary.open("w") as handle:
         for index, row in zip(indices, rows):
             features, lengths, _, _ = split.batch([index], model.head.upsample)
             ctc, memory, padding = model.encode(features, lengths // model.head.upsample)
@@ -180,11 +183,12 @@ def export(model: PhoneAttention, split: Split, indices: list[int], output: Path
                 "phone_hypotheses": [{"rank": rank, "phones": [PHONEMES[i - 1] for i in phones],
                                       "ctc_log_score": c, "attention_log_score": a, "joint_score": j}
                                      for rank, (phones, j, a, c) in enumerate(found, 1)]}) + "\n")
+    temporary.replace(hypotheses_path)
     errors = [[sum(edit_counts(r["phone_ids"], h)) for h in hyps] for r, hyps in zip(rows, results)]
     phones = sum(len(r["phone_ids"]) for r in rows)
     metrics = {"clips": len(rows), "beam_per": sum(e[0] for e in errors) / phones,
                **{f"oracle_per_at_{n}": sum(min(e[:n]) for e in errors) / phones for n in (5, 20)}}
-    (output / "metrics.json").write_text(json.dumps(metrics, indent=2) + "\n")
+    atomic_write_text(output / "metrics.json", json.dumps(metrics, indent=2) + "\n")
     model.train()
     return metrics
 
@@ -208,6 +212,8 @@ def main() -> None:
     parser.add_argument("--top-n", type=int, default=20)
     parser.add_argument("--pre-beam", type=int, default=10, help="attention-ranked phones CTC-scored per prefix")
     parser.add_argument("--decode-ctc-weight", type=float, default=0.3)
+    parser.add_argument("--resume", type=Path, help="start from this best.pt (fresh optimizer and schedule)")
+    parser.add_argument("--patience", type=int, default=0, help="stop after N evaluations without improvement (0: off)")
     parser.add_argument("--export-only", action="store_true", help="skip training; export from OUTPUT/best.pt")
     args = parser.parse_args()
     args.output.mkdir(parents=True, exist_ok=True)
@@ -232,11 +238,13 @@ def main() -> None:
     head = build_head(head_config, test.features.shape[-1])
     head.load_state_dict(head_checkpoint["head"])
     model = PhoneAttention(head, args.decoder_layers, head_config["dropout"]).to(device)
+    if args.resume:
+        model.load_state_dict(torch.load(args.resume, map_location="cpu", weights_only=True)["model"])
     config = {**{k: str(v) if isinstance(v, Path) else v for k, v in vars(args).items()}, "head_config": head_config}
     LOGGER.info("Config: %s", config)
 
     if not args.export_only:
-        (args.output / "config.json").write_text(json.dumps(config, indent=2) + "\n")
+        atomic_write_text(args.output / "config.json", json.dumps(config, indent=2) + "\n")
         train = Split(args.features / "train", device)
         optimizer = torch.optim.AdamW(model.parameters(), lr=args.learning_rate, weight_decay=args.weight_decay)
         warmup = max(1, args.steps // 20)
@@ -245,6 +253,13 @@ def main() -> None:
         ctc_loss = nn.CTCLoss(blank=0, zero_infinity=True)
         history, best, started = [], None, time.monotonic()
         with ThermalGuard(args.output, True):
+            if args.resume:
+                # The resumed model is the baseline: best.pt is replaced only by a better step.
+                best = {"step": 0, "test_select": evaluate(model, test, selection), "seconds": 0.0}
+                history.append(best)
+                LOGGER.info("resumed model: test-select attention greedy PER %.2f%%, CTC greedy PER %.2f%%",
+                            100 * best["test_select"]["attention_greedy_per"],
+                            100 * best["test_select"]["ctc_greedy_per"])
             for step in range(1, args.steps + 1):
                 if stopping or (args.output / "PAUSE").exists() or time.monotonic() - started > args.max_minutes * 60:
                     LOGGER.warning("Stopped at step %d before the planned %d; run is incomplete", step - 1, args.steps)
@@ -276,12 +291,19 @@ def main() -> None:
                                 100 * selected["ctc_greedy_per"])
                     if best is None or selected["attention_greedy_per"] < best["test_select"]["attention_greedy_per"]:
                         best = record
-                        torch.save({"model": model.state_dict(), "step": step, "config": config},
-                                   args.output / "best.pt")
+                        atomic_save({"model": model.state_dict(), "step": step, "config": config},
+                                    args.output / "best.pt")
+                    elif args.patience and step - best["step"] >= args.patience * args.eval_every:
+                        LOGGER.info("No improvement for %d evaluations; stopping at step %d", args.patience, step)
+                        break
         if best is None:
             raise RuntimeError("no evaluation was completed")
-        (args.output / "history.json").write_text(json.dumps(history, indent=2) + "\n")
+        atomic_write_text(args.output / "history.json", json.dumps(history, indent=2) + "\n")
         LOGGER.info("Selected step %d", best["step"])
+        if best["step"] == 0:
+            # No step beat the resumed model; export it rather than a stale OUTPUT/best.pt.
+            resumed = torch.load(args.resume, map_location="cpu", weights_only=True)["model"]
+            atomic_save({"model": resumed, "step": 0, "config": config}, args.output / "best.pt")
 
     model.load_state_dict(torch.load(args.output / "best.pt", map_location="cpu", weights_only=True)["model"])
     with ThermalGuard(args.output, True):

@@ -201,3 +201,9 @@ is a joint CTC/attention beam search (weight 0.3 CTC, beam 20, CTC prefix scorin
 
 Greedy attention alone (26.96% select) only matches head C greedy (26.90%); the gain comes from joint decoding,
 and is larger deeper in the list (oracle@20 -1.4 to -1.7) than at the top (-0.7). Word-level effect untested.
+
+Continuing from the 20,000-step checkpoint (`--resume`, fresh warmup + cosine at lr 2.5e-4, `--patience 5`;
+`checkpoints/phone-attention-20261130-continued`) did not help: test-select attention greedy PER wandered between
+27.3% and 28.2% while training loss kept falling, stopped at step 16,000, and the selected step 6,000 decodes worse
+(joint beam 26.35% select / 25.99% report, oracle@20 21.38% / 20.89%). The first run, which ended with the
+learning rate decayed to zero, is the plateau; more steps overfit the encoder-seen training features.
