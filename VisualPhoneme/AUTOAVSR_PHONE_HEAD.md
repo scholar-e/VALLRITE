@@ -234,3 +234,18 @@ real gain. Head C's frame-level fit stays the `ctc` feature.
 -1.21 pts vs head C 20 (95% CI -1.79 to -0.68; better 60, worse 26) and -0.86 vs the same number of head C paths
 (CI -1.52 to -0.23; better 71, worse 49). The attention decoder's paths are worth more as different candidates
 than as better ones. Test-select: 33.09%.
+
+Second attention decoder (same recipe, `--seed 20261131`; `checkpoints/phone-attention-seed2-20261130`): joint beam
+26.51% select / 26.04% report PER, oracle@20 21.49% / 20.61%; alone through the 9B pipeline 33.98% report.
+Pooled (rescoring refit on test-select each time; test-report WER / oracle):
+
+| pool | select | report | oracle |
+|---|---|---|---|
+| head C 20 + seed 1 20 | 33.09% | **32.44%** | 24.10% |
+| head C 20 + seed 2 20 | 33.23% | 32.67% | 24.06% |
+| seed 1 20 + seed 2 20 | 32.47% | 33.00% | 24.29% |
+| all 60 | 32.81% | **32.44%** | 22.75% |
+
+Seed 2 replicates the pooling gain with head C (32.67% vs 33.31% for 40 head C paths), but a third set adds
+nothing: all 60 ties the 40-path pool (+0.00 pts, CI -0.68 to +0.70). The oracle keeps falling (22.75%) while the
+choice doesn't follow; picking from the pool, not finding candidates, is now the limit.
