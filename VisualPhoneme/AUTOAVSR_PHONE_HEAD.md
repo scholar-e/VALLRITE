@@ -249,3 +249,20 @@ Pooled (rescoring refit on test-select each time; test-report WER / oracle):
 Seed 2 replicates the pooling gain with head C (32.67% vs 33.31% for 40 head C paths), but a third set adds
 nothing: all 60 ties the 40-path pool (+0.00 pts, CI -0.68 to +0.70). The oracle keeps falling (22.75%) while the
 choice doesn't follow; picking from the pool, not finding candidates, is now the limit.
+
+Source-aware rescoring and a 35B test on the 60-path pool (`CompetitiveWordDecoder/pooled_rescoring.py`,
+`checkpoints/pooled-rescoring-20261201`). New features: `sources` (how many of the three phone decoders produced
+the sentence) and `decoder` (9B decoder log probability over the sentence's paths, without the phone path scores,
+which come from different models). Four feature sets x two sentence scorers, fitted on test-select:
+
+| test-select WER | 9B scorer | 35B scorer |
+|---|---|---|
+| base (ctc, ranker, words, unknown, lm) | 32.81% | 32.77% |
+| + sources | 32.71% | 32.59% |
+| ranker -> decoder | 32.31% | 32.19% |
+| decoder + sources | **32.27%** | **32.17%** |
+
+Test-report, decoder + sources (oracle 22.75%): **9B 31.85%** (-0.60 vs the 32.44% pool, CI -1.19 to 0.00; better
+55, worse 36); 35B 31.97% (-0.47, CI -1.17 to +0.21). The 35B scorer adds nothing over the 9B here, so the system
+stays all-9B. Most of the gain is from dropping the cross-model phone path scores (`decoder` instead of `ranker`).
+Several fitted weights sit on grid edges (decoder 5.0, sources 4.0, words -2.0, lm 1.0); a wider grid is untested.
