@@ -219,3 +219,18 @@ the unchanged 9B decoder, Qwen3.5-9B sentence score and rescoring fitted on test
 
 +0.10 pts vs head C paths (95% CI -0.82 to +1.03; better 110 clips, worse 120): a tie. The phone gains show up
 at the top path and slightly in the oracle, but rescoring recovers as much from head C's paths.
+
+Pooling both path sets (head C's 20 + the attention decoder's 20, already decoded and ranked by the 9B; LM score
+files concatenated; same rescoring, refit on test-select; `checkpoints/phone-attention-20261130-union`) is a
+real gain. Head C's frame-level fit stays the `ctc` feature.
+
+| test-report WER | rescored | oracle |
+|---|---|---|
+| head C, 20 paths | 33.66% | 27.14% |
+| head C, 40 paths (`paths50-lm35b-20261128/rescored-n40-9b`) | 33.31% | 25.37% |
+| head C, 50 paths | 33.12% | 24.80% |
+| **head C 20 + attention 20** | **32.44%** | **24.10%** |
+
+-1.21 pts vs head C 20 (95% CI -1.79 to -0.68; better 60, worse 26) and -0.86 vs the same number of head C paths
+(CI -1.52 to -0.23; better 71, worse 49). The attention decoder's paths are worth more as different candidates
+than as better ones. Test-select: 33.09%.
