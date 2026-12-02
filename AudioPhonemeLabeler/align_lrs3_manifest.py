@@ -102,7 +102,8 @@ def main() -> None:
     pending = []
     for row in rows:
         source = (args.data_root / row["video"]).resolve()
-        if str(source) not in records_by_source:
+        # Failed clips (OOM, ffmpeg hiccups) are retried; only finished labels are reused.
+        if records_by_source.get(str(source), {}).get("status") not in ("accepted", "rejected"):
             pending.append((row, source))
     if args.limit:
         pending = pending[:args.limit]

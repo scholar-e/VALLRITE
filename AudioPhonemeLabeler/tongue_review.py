@@ -64,6 +64,9 @@ def main() -> None:
     args = parser.parse_args()
     if not args.label_dir.is_dir():
         parser.error("label_dir must exist")
+    if args.output.exists():
+        # The queue holds human review labels; never regenerate over it.
+        parser.error(f"{args.output} exists; choose a new output path")
     configure_logging(args.output.with_suffix(".log"))
     records = []
     alignments = 0
@@ -78,8 +81,10 @@ def main() -> None:
             continue
         records.extend(review_records(document, path))
     args.output.parent.mkdir(parents=True, exist_ok=True)
-    args.output.write_text("".join(json.dumps(record, allow_nan=False) + "\n"
-                                   for record in records))
+    temporary = args.output.with_name(args.output.name + ".tmp")
+    temporary.write_text("".join(json.dumps(record, allow_nan=False) + "\n"
+                                 for record in records))
+    temporary.replace(args.output)
     LOGGER.info("alignments=%d candidates=%d accepted_only=%s output=%s",
                 alignments, len(records), args.accepted_only, args.output)
     for handler in LOGGER.handlers:

@@ -239,26 +239,38 @@ def main() -> None:
                         try:
                             targets = [str(entry[2])
                                        for entry in document["tiers"]["phones"]["entries"]]
+                            direct = None
                             if args.ctc_align_mode != "off":
-                                direct, forced_phones = phone_teacher.recognize_and_align(
-                                    wav_path, targets
-                                )
-                                forced = phone_intervals_to_alignment(
-                                    document, forced_phones.entries,
-                                    forced_phones.path_confidence,
-                                )
-                                use_forced_alignment(
-                                    document, forced,
-                                    f"CTC Viterbi {forced_phones.model}",
-                                )
-                                document["quality"]["forced_alignment_score"] = (
-                                    forced_phones.path_confidence
-                                )
-                                document["quality"]["forced_alignment_frame_seconds"] = (
-                                    forced_phones.frame_duration
-                                )
-                                ctc_alignment_complete = True
-                            else:
+                                try:
+                                    direct, forced_phones = phone_teacher.recognize_and_align(
+                                        wav_path, targets
+                                    )
+                                    forced = phone_intervals_to_alignment(
+                                        document, forced_phones.entries,
+                                        forced_phones.path_confidence,
+                                    )
+                                    use_forced_alignment(
+                                        document, forced,
+                                        f"CTC Viterbi {forced_phones.model}",
+                                    )
+                                    document["quality"]["forced_alignment_score"] = (
+                                        forced_phones.path_confidence
+                                    )
+                                    document["quality"]["forced_alignment_frame_seconds"] = (
+                                        forced_phones.frame_duration
+                                    )
+                                    ctc_alignment_complete = True
+                                except Exception as error:
+                                    # Alignment can fail where free recognition still works;
+                                    # keep the acoustic evidence instead of losing both.
+                                    document["quality"]["ctc_forced_alignment_error"] = str(error)
+                                    if args.ctc_align_mode == "required":
+                                        document["quality"]["rejection_reasons"].append(
+                                            "ctc_forced_alignment_required"
+                                        )
+                                    LOGGER.warning("CTC alignment failed for %s", source,
+                                                   exc_info=True)
+                            if direct is None:
                                 direct = phone_teacher.recognize(wav_path)
                             if args.phone_teacher_mode != "off":
                                 add_acoustic_evidence(
@@ -275,9 +287,12 @@ def main() -> None:
                                 document["quality"]["rejection_reasons"].append(
                                     "direct_phone_teacher_required"
                                 )
-                            if args.ctc_align_mode != "off":
-                                document["quality"]["ctc_forced_alignment_error"] = str(error)
-                            if args.ctc_align_mode == "required":
+                            if args.ctc_align_mode != "off" and not ctc_alignment_complete:
+                                document["quality"].setdefault(
+                                    "ctc_forced_alignment_error", str(error))
+                            if (args.ctc_align_mode == "required" and not ctc_alignment_complete
+                                    and "ctc_forced_alignment_required" not in
+                                    document["quality"]["rejection_reasons"]):
                                 document["quality"]["rejection_reasons"].append(
                                     "ctc_forced_alignment_required"
                                 )

@@ -149,6 +149,18 @@ class AudioPhonemeLabelerTests(unittest.TestCase):
         self.assertTrue(all(record["tongue_visibility"] is None for record in records))
         self.assertTrue(all(not record["admit_to_training"] for record in records))
 
+    def test_tongue_review_refuses_to_overwrite_queue(self):
+        import subprocess, sys
+        with tempfile.TemporaryDirectory() as directory:
+            output = Path(directory) / "queue.jsonl"
+            output.write_text('{"review_status": "done"}\n')
+            result = subprocess.run(
+                [sys.executable, "-m", "AudioPhonemeLabeler.tongue_review", directory,
+                 "--output", str(output)],
+                cwd=Path(__file__).resolve().parents[2], capture_output=True, text=True)
+            self.assertNotEqual(result.returncode, 0)
+            self.assertEqual(output.read_text(), '{"review_status": "done"}\n')
+
     @patch("AudioPhonemeLabeler.alignment.shutil.which",
            return_value="/usr/bin/mfa")
     def test_mfa_adapter_uses_json_output(self, _which):
