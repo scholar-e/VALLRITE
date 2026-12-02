@@ -266,3 +266,8 @@ Test-report, decoder + sources (oracle 22.75%): **9B 31.85%** (-0.60 vs the 32.4
 55, worse 36); 35B 31.97% (-0.47, CI -1.17 to +0.21). The 35B scorer adds nothing over the 9B here, so the system
 stays all-9B. Most of the gain is from dropping the cross-model phone path scores (`decoder` instead of `ranker`).
 Several fitted weights sit on grid edges (decoder 5.0, sources 4.0, words -2.0, lm 1.0); a wider grid is untested.
+
+Wider grid (`pooled_rescoring.py --wide`; `checkpoints/pooled-rescoring-wide-20261201`, 9B only): test-select
+improves a lot (best 31.69%, `decoder` 7.5, `lm` 2.0, `sources` 0) but test-report only to 31.60%, -0.25 pts vs
+31.85% (CI -0.74 to +0.23): a tie. More weight freedom mostly fits the 660 test-select clips; the hand-weighted
+chooser is near its limit (oracle 22.75%).

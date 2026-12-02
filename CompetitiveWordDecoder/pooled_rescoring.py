@@ -29,6 +29,11 @@ VARIANTS = {"base": BASE, "sources": BASE + ("sources",),
             "decoder+sources": ("ctc", "decoder", "words", "unknown", "lm", "sources")}
 
 
+# Wider ranges where the 2026-12-01 fit landed on an edge (decoder 5, sources 4, words -2, lm 1).
+WIDE = {"decoder": rescoring.GRID["decoder"] + (7.5, 10.0), "sources": rescoring.GRID["sources"] + (6.0, 8.0),
+        "words": (-4.0, -3.0) + rescoring.GRID["words"], "lm": rescoring.GRID["lm"] + (1.5, 2.0)}
+
+
 def load_half(half: str, posteriors: dict, lm: dict) -> list[dict]:
     by_clip = {}
     for number, (name, run) in enumerate(SOURCES.items()):
@@ -78,11 +83,14 @@ def main() -> None:
     parser.add_argument("--features", type=Path, default=Path("checkpoints/autoavsr-features-20261102/test"))
     parser.add_argument("--lm9b", type=Path, nargs="+", required=True)
     parser.add_argument("--lm35b", type=Path, nargs="*", default=[])
+    parser.add_argument("--wide", action="store_true", help="widen the edge-hitting weight ranges (WIDE)")
     parser.add_argument("--output", type=Path, required=True)
     args = parser.parse_args()
     args.output.mkdir(parents=True, exist_ok=True)
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(filename)s:%(lineno)d %(message)s",
                         handlers=[logging.FileHandler(args.output / "pooled.log"), logging.StreamHandler()], force=True)
+    if args.wide:
+        rescoring.GRID.update(WIDE)
     posteriors = rescoring.phone_posteriors(args.head, args.features)
     result = {}
     scorers = {"9b": args.lm9b} | ({"35b": args.lm35b} if args.lm35b else {})
