@@ -16,6 +16,7 @@ from VisualPhoneme.lrs3_data import Lrs3Clips
 from VisualPhoneme.model import LargeVisualPhoneme
 from VisualPhoneme.train import edit_totals, upsample_ctc_logits
 from VisualPhoneme.visemes import VISUAL_GROUPS, PHONE_TO_VISUAL_GROUP, VISUAL_PHONE_GROUPS, PHONE_ID_TO_VISUAL_GROUP_ID
+from VisualPhoneme.atomic_io import atomic_save, atomic_write_text
 from VisualPhoneme.thermal import ThermalGuard
 from VisualPhoneme.phone_family_objectives import family_partition, family_log_probs
 
@@ -38,8 +39,12 @@ class ContextPhoneHead(nn.Module):
         nn.init.zeros_(self.output.weight)
         nn.init.zeros_(self.output.bias)
 
-    def forward(self, features):
-        context = self.temporal(self.context(features).transpose(1, 2)).transpose(1, 2)
+    def forward(self, features, lengths=None):
+        context = self.context(features)
+        if lengths is not None:  # padded frames must not reach valid ones through the conv
+            context = context * (torch.arange(context.shape[1], device=context.device)[None, :]
+                                 < lengths.to(context.device)[:, None]).unsqueeze(-1).to(context.dtype)
+        context = self.temporal(context.transpose(1, 2)).transpose(1, 2)
         return self.linear(features) + self.output(nn.functional.gelu(context))
 
 
@@ -54,6 +59,20 @@ def load_phone_export(checkpoint):
         raise ValueError('unsupported phone export architecture')
     model.load_state_dict(checkpoint['model'])
     return model
+
+
+def batch_indices(step, batch_size, size, seed=42):
+    """Batch ``step`` of an endless stream of per-epoch permutations (resume depends only on step).
+
+    Batches that cross an epoch boundary continue into the next permutation, so no clip is skipped.
+    """
+    orders, indices = {}, []
+    for position in range(step * batch_size, (step + 1) * batch_size):
+        epoch, offset = divmod(position, size)
+        if epoch not in orders:
+            orders[epoch] = torch.randperm(size, generator=torch.Generator().manual_seed(seed + epoch)).tolist()
+        indices.append(orders[epoch][offset])
+    return indices
 
 
 def aligned_phone_loss(logits, frame_labels):
@@ -81,12 +100,17 @@ class PhoneFamilyModel(LargeVisualPhoneme):
             self.phone_head.weight.copy_(self.classifier.weight[mapping])
             self.phone_head.bias.copy_(self.classifier.bias[mapping] - torch.tensor(sizes).log())
 
-    def both(self, video):
-        features = self.forward_features(video)
-        return self.phone_head(features).transpose(0,1), self.classifier(features).transpose(0,1)
+    def phones(self, features, lengths=None):
+        if isinstance(self.phone_head, ContextPhoneHead):
+            return self.phone_head(features, lengths)
+        return self.phone_head(features)
 
-    def forward(self, video):
-        return self.phone_head(self.forward_features(video)).transpose(0,1)
+    def both(self, video, lengths=None):
+        features = self.forward_features(video, lengths)
+        return self.phones(features, lengths).transpose(0,1), self.classifier(features).transpose(0,1)
+
+    def forward(self, video, lengths=None):
+        return self.phones(self.forward_features(video, lengths), lengths).transpose(0,1)
 
     def export_phone_state(self):
         state = {k:v for k,v in self.state_dict().items() if not k.startswith('phone_head.')}
@@ -226,7 +250,7 @@ def main():
             for video,packed,lengths,target_lengths,ids in loader:
                 if paused():
                     raise InterruptedError('evaluation paused')
-                phones,families=model.both(video.cuda())
+                phones,families=model.both(video.cuda(),lengths)
                 phones,out_lengths=upsample_ctc_logits(phones,lengths,2)
                 families,_=upsample_ctc_logits(families,lengths,2)
                 phone_sequences=greedy_decode(phones,out_lengths)
@@ -254,13 +278,12 @@ def main():
     def save(step):
         state=dict(model=model.state_dict(),optimizer=optimizer.state_dict(),step=step,history=history,
                    rng=torch.get_rng_state(),cuda_rng=torch.cuda.get_rng_state())
-        temporary=args.output/'resume.tmp'
-        torch.save(state,temporary); temporary.replace(args.output/'resume.pt')
+        atomic_save(state,args.output/'resume.pt')
         exported=dict(checkpoint,model=model.state_dict() if args.context_head else model.export_phone_state(),phones=PHONEMES,target_inventory='phones',
                       ctc_upsample_factor=2,phone_head_step=step)
         if args.context_head:
             exported.update(architecture='phone-family-context',context_head=manifest['context_head'])
-        torch.save(exported,args.output/f'phones-step-{step:04d}.pt')
+        atomic_save(exported,args.output/f'phones-step-{step:04d}.pt')
     with ThermalGuard(args.output,gpu_required=True):
         if not history:
             metrics,_=evaluate(); history.append(dict(step=0,**metrics))
@@ -280,17 +303,13 @@ def main():
                 model.train()
                 if warm:
                     model.eval(); model.phone_head.train()
-                # Deterministic reshuffle each traversal; resume depends only on step.
-                epoch=(step*args.batch_size)//len(train)
-                order=torch.randperm(len(train),generator=torch.Generator().manual_seed(42+epoch)).tolist()
-                offset=(step*args.batch_size)%len(train)
-                indices=order[offset:offset+args.batch_size]
+                indices=batch_indices(step,args.batch_size,len(train))
                 frame_labels=None
                 if args.teacher_labels:
                     video,packed,lengths,target_lengths,frame_labels,_=collate_aligned_clips([train[i] for i in indices])
                 else:
                     video,packed,lengths,target_lengths,_=collate_clips([train[i] for i in indices])
-                phones,families=model.both(video.cuda())
+                phones,families=model.both(video.cuda(),lengths)
                 frame_loss=aligned_phone_loss(phones,frame_labels.cuda()) if frame_labels is not None else phones.sum()*0
                 phones,out_lengths=upsample_ctc_logits(phones,lengths,2)
                 families,_=upsample_ctc_logits(families,lengths,2)
@@ -322,9 +341,9 @@ def main():
                 if not unchanged:
                     raise ValueError('frozen encoder or family head changed')
                 metrics['frozen_encoder_and_family_head_unchanged']=True
-            (args.output/'metrics.json').write_text(json.dumps(dict(step=completed,planned_steps=args.steps,
+            atomic_write_text(args.output/'metrics.json',json.dumps(dict(step=completed,planned_steps=args.steps,
                 completed=completed==args.steps,history=history,final=metrics,elapsed_seconds=time.monotonic()-started),indent=2)+'\n')
-            (args.output/'predictions.jsonl').write_text(''.join(json.dumps(p)+'\n' for p in predictions))
+            atomic_write_text(args.output/'predictions.jsonl',''.join(json.dumps(p)+'\n' for p in predictions))
             LOG.info('Complete step=%d %s',completed,metrics)
         except InterruptedError:
             save(completed); LOG.info('Paused during evaluation; resume saved')

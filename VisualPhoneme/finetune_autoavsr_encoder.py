@@ -39,6 +39,7 @@ from VisualPhoneme.autoavsr_encoder import (AUTOAVSR_CROP, AUTOAVSR_MEAN, AUTOAV
                                             load_units)
 from VisualPhoneme.data import PHONE_TO_ID, PHONEMES
 from VisualPhoneme.evaluate_autoavsr_ctc import edit_counts, normalize_words
+from VisualPhoneme.atomic_io import atomic_save, atomic_write_text
 from VisualPhoneme.thermal import ThermalGuard
 from VisualPhoneme.train_autoavsr_phone_head import PhoneHead, build_head, greedy_phones, time_mask
 
@@ -349,7 +350,7 @@ def main() -> None:
 
     def save(name: str, step: int) -> None:
         cpu = lambda state: {key: value.detach().cpu() for key, value in state.items()}
-        torch.save({"encoder_top": cpu(model.trainable_state()), "head": cpu(model.head.state_dict()),
+        atomic_save({"encoder_top": cpu(model.trainable_state()), "head": cpu(model.head.state_dict()),
                     "trainable_blocks": args.trainable_blocks,
                     "base_checkpoint": str(args.checkpoint), "step": step, "config": config,
                     "phones": PHONEMES}, args.output / name)
@@ -422,7 +423,7 @@ def main() -> None:
                "initial_test_select": initial, "best_test_select": best["test_select"],
                "history": history, "seconds": time.monotonic() - started,
                "finished_utc": datetime.now(timezone.utc).isoformat()}
-    (args.output / "metrics.json").write_text(json.dumps(metrics, indent=2) + "\n")
+    atomic_write_text(args.output / "metrics.json", json.dumps(metrics, indent=2) + "\n")
     LOGGER.info("Selected step %d: test-select greedy PER %.2f%% (initial %.2f%%), word-CTC WER "
                 "%.2f%% (initial %.2f%%)%s", best["step"], 100 * best["test_select"]["greedy_per"],
                 100 * initial["greedy_per"], 100 * best["test_select"]["word_ctc_wer"],

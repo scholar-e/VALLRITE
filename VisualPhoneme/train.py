@@ -17,7 +17,7 @@ import numpy as np
 import torch
 from torch import nn
 from torch.nn import functional as F
-from torch.utils.data import DataLoader
+from torch.utils.data import DataLoader, Sampler
 
 from VisualPhoneme.architectures import (FUSION, GATED_FUSION, LANDMARK_BOTTLENECK,
                                          TRAINABLE, USES_LANDMARKS, USES_VIDEO)
@@ -40,6 +40,7 @@ from VisualPhoneme.model import (AutoAvsrFusionVisualPhoneme,
 from VisualPhoneme.visemes import (PHONE_ID_TO_VISUAL_GROUP_ID,
                                    PHONE_ID_TO_VISUAL_GROUP_ID_WITH_REST,
                                    VISUAL_GROUPS, VISUAL_GROUPS_WITH_REST)
+from VisualPhoneme.atomic_io import atomic_save, atomic_write_text
 from VisualPhoneme.thermal import ThermalGuard
 LOGGER = logging.getLogger("visual_phoneme")
 
@@ -55,6 +56,23 @@ class PauseController:
 
     def should_pause(self) -> bool:
         return self.requested or self.marker.exists()
+
+
+class EpochSampler(Sampler):
+    """Shuffle seeded by epoch, so a paused epoch can resume after its finished batches."""
+
+    def __init__(self, size: int, seed: int):
+        self.size, self.seed, self.epoch, self.skip = size, seed, 1, 0
+
+    def set_epoch(self, epoch: int, skip: int = 0) -> None:
+        self.epoch, self.skip = epoch, min(skip, self.size)
+
+    def __iter__(self):
+        generator = torch.Generator().manual_seed(self.seed + self.epoch)
+        return iter(torch.randperm(self.size, generator=generator).tolist()[self.skip:])
+
+    def __len__(self) -> int:
+        return self.size - self.skip
 
 
 def random_state() -> dict:
@@ -80,14 +98,16 @@ def restore_random_state(state: dict) -> None:
 
 def save_training_state(path: Path, model, optimizer, scheduler, args, resume_epoch: int,
                         history: list, best_per: float, selected_checkpoint_per: float,
-                        best_selection_key: tuple, stale: int) -> None:
-    """Save all state needed to restart training at an epoch boundary."""
+                        best_selection_key: tuple, stale: int, resume_batch: int = 0) -> None:
+    """Save all state needed to restart training; ``resume_batch`` batches of
+    ``resume_epoch`` are already trained and are skipped on resume."""
     state = {
         "format": "visual-phoneme-training-state-0.1",
         "model": model.state_dict(),
         "optimizer": optimizer.state_dict(),
         "scheduler": scheduler.state_dict(),
         "resume_epoch": resume_epoch,
+        "resume_batch": resume_batch,
         "history": history,
         "best_per": best_per,
         "selected_checkpoint_per": selected_checkpoint_per,
@@ -100,10 +120,9 @@ def save_training_state(path: Path, model, optimizer, scheduler, args, resume_ep
         "ctc_upsample_factor": args.ctc_upsample_factor,
         "target_inventory": args.target_inventory,
     }
-    temporary = path.with_suffix(path.suffix + ".tmp")
-    torch.save(state, temporary)
-    temporary.replace(path)
-    LOGGER.info("saved resumable training state at epoch=%d to %s", resume_epoch, path)
+    atomic_save(state, path)
+    LOGGER.info("saved resumable training state at epoch=%d batch=%d to %s",
+                resume_epoch, resume_batch, path)
 
 
 def validate_resume_configuration(state: dict, args) -> None:
@@ -200,7 +219,7 @@ def run_epoch(model, loader, loss_fn, device, architecture, optimizer=None, dead
             getattr(model, name).eval()
     if training and freeze_image_path:
         model.frame_encoder.eval()
-    total_loss = total_errors = total_phones = clips = 0
+    total_loss = total_errors = total_phones = clips = batches = 0
     oracle_errors = exact_hits = 0
     started = time.perf_counter()
     for step, batch in enumerate(loader, 1):
@@ -252,11 +271,11 @@ def run_epoch(model, loader, loss_fn, device, architecture, optimizer=None, dead
             optimizer.zero_grad(set_to_none=True)
         with torch.set_grad_enabled(training):
             if architecture in FUSION:
-                logits = model(video, landmarks, landmark_mask)
+                logits = model(video, landmarks, landmark_mask, lengths)
             elif architecture == "coordinates":
-                logits = model(landmarks, landmark_mask)
+                logits = model(landmarks, landmark_mask, lengths)
             else:
-                logits = model(video)
+                logits = model(video, lengths)
             frame_loss = None
             if frame_targets is not None:
                 frame_loss = F.cross_entropy(
@@ -297,6 +316,7 @@ def run_epoch(model, loader, loss_fn, device, architecture, optimizer=None, dead
                                      for sequence in sequences)
         batch_clips = len(target_lengths)
         clips += batch_clips
+        batches += 1
         total_loss += float(loss.detach()) * batch_clips
         if training and (step == 1 or step % 100 == 0):
             LOGGER.info("step=%d clips=%d loss=%.4f running_PER=%.2f%%", step, clips,
@@ -307,17 +327,29 @@ def run_epoch(model, loader, loss_fn, device, architecture, optimizer=None, dead
     result = {"loss": total_loss / max(clips, 1),
               "per": total_errors / max(total_phones, 1),
               "errors": total_errors, "phones": total_phones, "clips": clips,
+              "batches": batches,
               "seconds": time.perf_counter() - started,
-              "complete": clips == len(loader.dataset),
+              "complete": clips == len(loader.sampler),
               "paused": bool(should_pause is not None and should_pause())}
     if not training and top_n > 1:
         result.update({"top_n": top_n, "beam_width": beam_width,
                        "beam_token_top_k": beam_token_top_k,
                        "top_n_exact_hits": exact_hits,
-                       "top_n_exact_accuracy": exact_hits / clips,
+                       "top_n_exact_accuracy": exact_hits / max(clips, 1),
                        "oracle_errors_at_n": oracle_errors,
-                       "oracle_per_at_n": oracle_errors / total_phones})
+                       "oracle_per_at_n": oracle_errors / max(total_phones, 1)})
     return result
+
+
+def selection_values(valid: dict, metric: str) -> tuple[tuple, float]:
+    """Checkpoint selection key (lower is better) and learning-rate scheduler value."""
+    if metric == "top-n-exact":
+        # Exact sequence recall is deliberately the selection priority, but it is
+        # sparse early in training; its dense oracle-PER tie-break drives the scheduler.
+        return (-valid["top_n_exact_accuracy"], valid["oracle_per_at_n"]), valid["oracle_per_at_n"]
+    if metric == "oracle-per-at-n":
+        return (valid["oracle_per_at_n"],), valid["oracle_per_at_n"]
+    return (valid["per"],), valid["per"]
 
 
 def _main(resources: ExitStack) -> None:
@@ -541,8 +573,9 @@ def _main(resources: ExitStack) -> None:
     loader_args = {"batch_size": args.batch_size, "num_workers": args.workers,
                    "pin_memory": device.type == "cuda",
                    "persistent_workers": args.workers > 0}
+    train_sampler = EpochSampler(len(train), args.seed)
     train_loader = DataLoader(
-        train, shuffle=True,
+        train, sampler=train_sampler,
         collate_fn=(aligned_collate_functions[args.architecture]
                     if args.aligned_frame_loss_weight else collate_functions[args.architecture]),
         **loader_args,
@@ -725,6 +758,7 @@ def _main(resources: ExitStack) -> None:
     best_selection_key = (float("inf"),)
     stale = 0
     start_epoch = 1
+    start_batch = 0
     if args.resume_state:
         resume = torch.load(args.resume_state, map_location=device, weights_only=True)
         validate_resume_configuration(resume, args)
@@ -737,10 +771,29 @@ def _main(resources: ExitStack) -> None:
         best_selection_key = tuple(resume["best_selection_key"])
         stale = resume["stale"]
         start_epoch = resume["resume_epoch"]
+        start_batch = resume.get("resume_batch", 0)
         restore_random_state(resume["random_state"])
         LOGGER.info("resumed epoch=%d history=%d stale=%d from %s",
                     start_epoch, len(history), stale, args.resume_state)
     resume_path = args.output_dir / "resume.pt"
+    validation_options = dict(top_n=args.top_n, beam_width=args.beam_width,
+                              beam_token_top_k=args.beam_token_top_k,
+                              transition_log_probs=transition_log_probs,
+                              lm_weight=args.lm_weight,
+                              ctc_upsample_factor=args.ctc_upsample_factor,
+                              target_id_map=target_id_map)
+    initialized = (args.initialize_checkpoint or args.initialize_rest_checkpoint
+                   or args.initialize_coordinate_checkpoint or args.initialize_image_checkpoint)
+    if initialized and not args.resume_state:
+        # The starting model is the baseline that training must beat (and best.pt
+        # is written only by an epoch that beats it).
+        with torch.inference_mode():
+            initial = run_epoch(model, validation_loader, loss_fn, device, args.architecture,
+                                **validation_options)
+        best_selection_key, _ = selection_values(initial, args.selection_metric)
+        selected_checkpoint_per = initial["per"]
+        LOGGER.info("initial checkpoint validation_PER=%.2f%% selection_key=%s",
+                    100 * initial["per"], best_selection_key)
     min_valid_loss = min((h["validation"]["loss"] for h in history
                           if math.isfinite(h["validation"]["loss"])),
                          default=float("inf"))
@@ -748,6 +801,8 @@ def _main(resources: ExitStack) -> None:
         freeze_coordinate_path = (args.architecture in GATED_FUSION
                                   and epoch <= args.freeze_coordinate_epochs)
         freeze_image_path = epoch <= args.freeze_image_epochs
+        skipped_batches = start_batch if epoch == start_epoch else 0
+        train_sampler.set_epoch(epoch, skipped_batches * args.batch_size)
         for name in ("landmark_encoder", "temporal", "classifier"):
             module = getattr(model, name, None)
             if module is not None:
@@ -773,42 +828,27 @@ def _main(resources: ExitStack) -> None:
                              ctc_loss_weight=0.0 if frame_only else args.ctc_loss_weight,
                              target_id_map=target_id_map,
                              should_pause=pause.should_pause)
+        trained_batches = skipped_batches + training["batches"]
         if not training["complete"] or (deadline is not None and time.monotonic() >= deadline):
             save_training_state(resume_path, model, optimizer, scheduler, args, epoch,
                                 history, best_per, selected_checkpoint_per,
-                                best_selection_key, stale)
+                                best_selection_key, stale, trained_batches)
             reason = "pause requested" if training["paused"] else "time budget exhausted"
             LOGGER.warning("stopping before validation because %s", reason)
             break
         with torch.inference_mode():
             valid = run_epoch(model, validation_loader, loss_fn, device, args.architecture,
-                              top_n=args.top_n, beam_width=args.beam_width,
-                              beam_token_top_k=args.beam_token_top_k,
-                              transition_log_probs=transition_log_probs,
-                              lm_weight=args.lm_weight,
-                              ctc_upsample_factor=args.ctc_upsample_factor,
-                              target_id_map=target_id_map)
+                              **validation_options)
         failure_reason = total_failure_reason(training, valid, min_valid_loss,
                                               args.divergence_factor)
         if failure_reason is not None:
             LOGGER.error("TOTAL FAILURE at epoch=%d: %s", epoch, failure_reason)
             save_training_state(resume_path, model, optimizer, scheduler, args, epoch,
                                 history, best_per, selected_checkpoint_per,
-                                best_selection_key, stale)
+                                best_selection_key, stale, trained_batches)
             break
         min_valid_loss = min(min_valid_loss, valid["loss"])
-        if args.selection_metric == "top-n-exact":
-            selection_key = (-valid["top_n_exact_accuracy"], valid["oracle_per_at_n"])
-            # Exact sequence recall is deliberately the selection priority, but
-            # it is sparse early in training. Use its dense oracle-PER tie-break
-            # directly for learning-rate scheduling.
-            scheduler_value = valid["oracle_per_at_n"]
-        elif args.selection_metric == "oracle-per-at-n":
-            selection_key = (valid["oracle_per_at_n"],)
-            scheduler_value = valid["oracle_per_at_n"]
-        else:
-            selection_key = (valid["per"],)
-            scheduler_value = valid["per"]
+        selection_key, scheduler_value = selection_values(valid, args.selection_metric)
         scheduler.step(scheduler_value)
         row = {"epoch": epoch, "train": training, "validation": valid,
                "learning_rate": optimizer.param_groups[0]["lr"]}
@@ -862,15 +902,15 @@ def _main(resources: ExitStack) -> None:
         if args.checkpoint_every and epoch % args.checkpoint_every == 0:
             epoch_directory = args.output_dir / "epochs"
             epoch_directory.mkdir(parents=True, exist_ok=True)
-            torch.save(checkpoint, epoch_directory / f"epoch-{epoch:04d}.pt")
+            atomic_save(checkpoint, epoch_directory / f"epoch-{epoch:04d}.pt")
         if selection_key < best_selection_key:
             best_selection_key = selection_key
             selected_checkpoint_per = valid["per"]
             stale = 0
-            torch.save(checkpoint, args.output_dir / "best.pt")
+            atomic_save(checkpoint, args.output_dir / "best.pt")
         else:
             stale += 1
-        (args.output_dir / "metrics.json").write_text(json.dumps({
+        atomic_write_text(args.output_dir / "metrics.json", json.dumps({
             "created_utc": datetime.now(timezone.utc).isoformat(),
             "task": "visual-only face-video to phoneme sequence using CTC",
             "split": ({"train_speakers": list(range(1, 9)),

@@ -16,6 +16,7 @@ import torch
 
 from VisualPhoneme.autoavsr_encoder import autoavsr_video_transform, load_autoavsr_ctc
 from VisualPhoneme.data import PHONE_TO_ID
+from VisualPhoneme.atomic_io import atomic_write_text
 from VisualPhoneme.thermal import ThermalGuard
 
 LOGGER = logging.getLogger(__name__)
@@ -56,6 +57,9 @@ def main() -> None:
             rows = [json.loads(line) for line in path.read_text().splitlines() if line.strip()]
             destination = args.output / name
             destination.mkdir(exist_ok=True)
+            # Drop the old index first: a crash below must not pair new features with it.
+            for stale in ("source.json", "index.jsonl"):
+                (destination / stale).unlink(missing_ok=True)
             total = sum(int(row["frames"]) for row in rows)
             features = np.lib.format.open_memmap(destination / "features.tmp.npy", mode="w+",
                                                  dtype=np.float16,
@@ -87,14 +91,12 @@ def main() -> None:
             features.flush()
             del features
             (destination / "features.tmp.npy").rename(destination / "features.npy")
-            with (destination / "index.jsonl").open("w") as handle:
-                for row, start in zip(rows, offsets):
-                    handle.write(json.dumps({
-                        "clip_id": row["clip_id"], "offset": start, "frames": int(row["frames"]),
-                        "phone_ids": [PHONE_TO_ID[phone] for phone in row["phonemes"]],
-                        "transcript": row["transcript"],
-                    }) + "\n")
-            (destination / "source.json").write_text(json.dumps({
+            atomic_write_text(destination / "index.jsonl", "".join(json.dumps({
+                "clip_id": row["clip_id"], "offset": start, "frames": int(row["frames"]),
+                "phone_ids": [PHONE_TO_ID[phone] for phone in row["phonemes"]],
+                "transcript": row["transcript"],
+            }) + "\n" for row, start in zip(rows, offsets)))
+            atomic_write_text(destination / "source.json", json.dumps({
                 "manifest": str(path), "manifest_sha256": hashlib.sha256(path.read_bytes()).hexdigest(),
                 "checkpoint_sha256": checkpoint_hash, "clips": len(rows), "frames": total,
                 "dtype": "float16", "width": encoder.width, "layers": args.layers,

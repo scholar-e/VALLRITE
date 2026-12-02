@@ -27,10 +27,19 @@ from VisualPhoneme.train_autoavsr_phone_head import (Split, build_head, greedy_p
 
 
 def load_heads(paths: list[Path], width: int, device: torch.device):
+    """One head, or one per source-video fold where ``paths[i]`` never trained on fold ``i``."""
     heads = []
-    for path in paths:
+    for fold, path in enumerate(paths):
         checkpoint = torch.load(path, map_location="cpu", weights_only=True)
-        head = build_head(checkpoint["config"], width).to(device).eval()
+        config = checkpoint["config"]
+        if tuple(checkpoint.get("phones", PHONEMES)) != PHONEMES:
+            raise ValueError(f"{path}: posteriors are exported only for plain-phone heads")
+        if len(paths) > 1 and (config.get("held_out_fold") != fold
+                               or config.get("folds") != len(paths)):
+            # A wrong order or count would score clips with a head that trained on them.
+            raise ValueError(f"{path}: held_out_fold={config.get('held_out_fold')} "
+                             f"folds={config.get('folds')}, expected {fold} of {len(paths)}")
+        head = build_head(config, width).to(device).eval()
         head.load_state_dict(checkpoint["head"])
         heads.append(head)
     return heads
@@ -103,7 +112,7 @@ def main() -> None:
     args = parser.parse_args()
     device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
     split = Split(args.features, device)
-    heads = load_heads(args.heads, split.features.shape[1], device)
+    heads = load_heads(args.heads, split.features.shape[-1], device)
     start, stop = (int(part) if part else None for part in args.rows.split(":"))
     indices = list(range(len(split.rows)))[start:stop]
     if args.calibrate is not None:

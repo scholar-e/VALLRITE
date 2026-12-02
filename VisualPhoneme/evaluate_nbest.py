@@ -211,13 +211,13 @@ def main() -> None:
                 elif args.ablate_modality == "coordinates":
                     landmarks.zero_()
                     mask.zero_()
-                logits = model(video.to(device), landmarks.to(device), mask.to(device))
+                logits = model(video.to(device), landmarks.to(device), mask.to(device), lengths)
             elif architecture == "coordinates":
                 landmarks, mask, targets, lengths, target_lengths, clip_ids = batch
-                logits = model(landmarks.to(device), mask.to(device))
+                logits = model(landmarks.to(device), mask.to(device), lengths)
             else:
                 video, targets, lengths, target_lengths, clip_ids = batch
-                logits = model(video.to(device))
+                logits = model(video.to(device), lengths)
             logits, output_lengths = upsample_ctc_logits(
                 logits, lengths, int(checkpoint.get("ctc_upsample_factor", 1))
             )

@@ -10,6 +10,8 @@ import sys
 
 import torch
 
+from PhonemeDecoder.evaluate_qwen_direct import edit_distance
+
 LOGGER = logging.getLogger("visual_phoneme.rerank")
 
 
@@ -25,17 +27,6 @@ def configure_logging(path: Path) -> None:
                          else logging.INFO)
         handler.setFormatter(formatter)
         LOGGER.addHandler(handler)
-
-
-def edit_distance(reference: list[str], hypothesis: list[str]) -> int:
-    row = list(range(len(hypothesis) + 1))
-    for ref in reference:
-        following = [row[0] + 1]
-        for index, hyp in enumerate(hypothesis, 1):
-            following.append(min(following[-1] + 1, row[index] + 1,
-                                 row[index - 1] + (ref != hyp)))
-        row = following
-    return row[-1]
 
 
 def source_fold(clip_id: str, folds: int) -> int:
@@ -86,16 +77,19 @@ def main() -> None:
                                for candidate in row["phone_hypotheses"]
                                for phone in candidate["phones"]}))
     examples = []
+    short_lists = 0
     for row in rows:
         reference = row["reference_phones"]
         candidates = row["phone_hypotheses"]
-        if len(candidates) < args.top_n:
-            continue
+        if not candidates:
+            raise ValueError(f"{row['clip_id']}: empty candidate list")
+        short_lists += len(candidates) < args.top_n  # kept: the oracle then uses all of them
         vectors = [features(item["phones"], item["ctc_log_score"], vocabulary)
                    for item in candidates]
         errors = [edit_distance(reference, item["phones"]) for item in candidates]
         examples.append({"clip_id": row["clip_id"], "reference": reference,
                          "vectors": vectors, "errors": errors})
+    LOGGER.info("clips=%d with fewer than %d candidates: %d", len(examples), args.top_n, short_lists)
     all_predictions: dict[str, list[float]] = {}
     for fold in range(args.folds):
         train = [item for item in examples if source_fold(item["clip_id"], args.folds) != fold]
@@ -124,6 +118,7 @@ def main() -> None:
         "input": str(args.input.resolve()), "clips": len(examples), "folds": args.folds,
         "ridge": args.ridge, "top_n": args.top_n, "vocabulary": list(vocabulary),
         "feature_dimensions": len(examples[0]["vectors"][0]), "reference_phones": phones,
+        "clips_with_fewer_than_top_n": short_lists,
         "baseline_oracle_per_at_n": baseline_errors / phones,
         "reranked_oracle_per_at_n": ranked_errors / phones,
         "reranked_top1_per": ranked_top1_errors / phones,

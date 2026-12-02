@@ -7,7 +7,7 @@ if (( $# != 1 )); then
 fi
 
 repo_root=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
-output_dir="$1"
+output_dir=$(realpath -m -- "$1")  # resolve against the caller; the trainer runs from repo_root
 metrics="$output_dir/metrics.json"
 state="$output_dir/resume.pt"
 marker="$output_dir/PAUSE"
@@ -21,18 +21,28 @@ if ! jq -e '.arguments | type == "object"' "$metrics" >/dev/null; then
   exit 1
 fi
 
-# Refuse to start a duplicate trainer for this exact output directory.
+# Refuse to start a duplicate trainer for this output directory. Paths are compared
+# after resolving each trainer's own working directory, so ./x, x/ and /abs/x match.
+wanted="$output_dir"
 while read -r pid; do
   [[ -r "/proc/$pid/cmdline" ]] || continue
   mapfile -d '' -t running < "/proc/$pid/cmdline"
-  for ((index = 0; index + 1 < ${#running[@]}; index++)); do
-    if [[ "${running[index]}" == "--output-dir" &&
-          "${running[index + 1]}" == "$output_dir" ]]; then
+  cwd=$(readlink "/proc/$pid/cwd" 2>/dev/null || pwd)
+  for ((index = 0; index < ${#running[@]}; index++)); do
+    candidate=""
+    if [[ "${running[index]}" == "--output-dir" ]] && (( index + 1 < ${#running[@]} )); then
+      candidate="${running[index + 1]}"
+    elif [[ "${running[index]}" == --output-dir=* ]]; then
+      candidate="${running[index]#--output-dir=}"
+    fi
+    [[ -n "$candidate" ]] || continue
+    [[ "$candidate" == /* ]] || candidate="$cwd/$candidate"
+    if [[ "$(realpath -m -- "$candidate")" == "$wanted" ]]; then
       echo "Training is already active for $output_dir (PID $pid)" >&2
       exit 1
     fi
   done
-done < <(pgrep -f 'python.*-m VisualPhoneme\.train' || true)
+done < <(pgrep -f 'python.*-m VisualPhoneme\.train( |$)' || true)
 
 command=(tools/with-vpa-gpu .venv-vpa-gpu/bin/python -m VisualPhoneme.train)
 
@@ -106,6 +116,8 @@ add_value --frame-only-epochs frame_only_epochs
 add_value --ctc-loss-weight ctc_loss_weight
 add_value --checkpoint-every checkpoint_every
 add_value --target-inventory target_inventory
+add_optional --min-rest-seconds min_rest_seconds  # absent in metrics from older runs
+add_optional --pause-file pause_file
 command+=(--resume-state "$state")
 
 rm -f "$marker"

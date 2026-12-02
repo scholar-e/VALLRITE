@@ -33,7 +33,8 @@ class TemporalBlock(nn.Module):
         )
         self.activation = nn.SiLU(inplace=True)
 
-    def forward(self, inputs: torch.Tensor) -> torch.Tensor:
+    def forward(self, inputs: torch.Tensor, valid: torch.Tensor | None = None) -> torch.Tensor:
+        # Only the first (depthwise) convolution mixes time, so masking its input suffices.
         return self.activation(inputs + self.layers(inputs))
 
 
@@ -53,8 +54,11 @@ class LargeTemporalBlock(nn.Module):
         )
         self.activation = nn.SiLU(inplace=True)
 
-    def forward(self, inputs: torch.Tensor) -> torch.Tensor:
-        return self.activation(inputs + self.layers(inputs))
+    def forward(self, inputs: torch.Tensor, valid: torch.Tensor | None = None) -> torch.Tensor:
+        hidden = self.layers[:3](inputs)
+        if valid is not None:  # the second convolution also mixes time
+            hidden = hidden * valid
+        return self.activation(inputs + self.layers[3:](hidden))
 
 
 def frame_encoder(width: int) -> nn.Sequential:
@@ -67,8 +71,25 @@ def frame_encoder(width: int) -> nn.Sequential:
     )
 
 
-def temporal_encoder(width: int) -> nn.Sequential:
-    return nn.Sequential(*(TemporalBlock(width, dilation) for dilation in (1, 2, 4, 8)))
+class MaskedTemporal(nn.Sequential):
+    """Residual temporal blocks that never read padded frames.
+
+    Padded steps are zeroed before every block, matching the convolutions' own
+    zero padding, so a clip's valid outputs do not depend on its batch mates.
+    """
+
+    def forward(self, inputs: torch.Tensor, lengths: torch.Tensor | None = None) -> torch.Tensor:
+        if lengths is None:
+            return super().forward(inputs)
+        valid = (torch.arange(inputs.shape[-1], device=inputs.device)[None, :]
+                 < lengths.to(inputs.device)[:, None]).unsqueeze(1).to(inputs.dtype)
+        for block in self:
+            inputs = block(inputs * valid, valid)
+        return inputs * valid
+
+
+def temporal_encoder(width: int) -> MaskedTemporal:
+    return MaskedTemporal(*(TemporalBlock(width, dilation) for dilation in (1, 2, 4, 8)))
 
 
 def landmark_encoder(landmark_points: int, coordinate_dimensions: int, width: int,
@@ -91,14 +112,14 @@ class CompactVisualPhoneme(nn.Module):
         self.temporal = temporal_encoder(width)
         self.classifier = nn.Linear(width, classes)
 
-    def forward(self, video: torch.Tensor) -> torch.Tensor:
+    def forward(self, video: torch.Tensor, lengths: torch.Tensor | None = None) -> torch.Tensor:
         """Return time-major logits from video shaped ``[batch,time,1,h,w]``."""
         if video.ndim != 5 or video.shape[2] != 1:
             raise ValueError("video must have shape [batch,time,1,height,width]")
         batch, steps, channels, height, width = video.shape
         encoded = self.frame_encoder(video.reshape(batch * steps, channels, height, width))
         encoded = encoded.flatten(1).reshape(batch, steps, -1).transpose(1, 2)
-        return self.classifier(self.temporal(encoded).transpose(1, 2)).transpose(0, 1)
+        return self.classifier(self.temporal(encoded, lengths).transpose(1, 2)).transpose(0, 1)
 
     @property
     def parameter_count(self) -> int:
@@ -118,7 +139,8 @@ class CompactLandmarkPhoneme(nn.Module):
         self.temporal = temporal_encoder(width)
         self.classifier = nn.Linear(width, classes)
 
-    def forward(self, landmarks: torch.Tensor, landmark_mask: torch.Tensor) -> torch.Tensor:
+    def forward(self, landmarks: torch.Tensor, landmark_mask: torch.Tensor,
+                lengths: torch.Tensor | None = None) -> torch.Tensor:
         expected = (self.landmark_points, self.coordinate_dimensions)
         if landmarks.ndim != 4 or landmarks.shape[2:] != expected:
             raise ValueError(f"landmarks must have trailing shape {expected}")
@@ -129,7 +151,7 @@ class CompactLandmarkPhoneme(nn.Module):
         coordinates = torch.nan_to_num(landmarks).reshape(batch * steps, -1)
         encoded = self.landmark_encoder(torch.cat((coordinates, visibility), dim=1)) * visibility
         encoded = encoded.reshape(batch, steps, -1).transpose(1, 2)
-        return self.classifier(self.temporal(encoded).transpose(1, 2)).transpose(0, 1)
+        return self.classifier(self.temporal(encoded, lengths).transpose(1, 2)).transpose(0, 1)
 
     @property
     def parameter_count(self) -> int:
@@ -157,7 +179,7 @@ class CompactFusionVisualPhoneme(nn.Module):
         self.classifier = nn.Linear(width, classes)
 
     def forward(self, video: torch.Tensor, landmarks: torch.Tensor,
-                landmark_mask: torch.Tensor) -> torch.Tensor:
+                landmark_mask: torch.Tensor, lengths: torch.Tensor | None = None) -> torch.Tensor:
         if video.ndim != 5 or video.shape[2] != 1:
             raise ValueError("video must have shape [batch,time,1,height,width]")
         expected = (self.landmark_points, self.coordinate_dimensions)
@@ -171,7 +193,7 @@ class CompactFusionVisualPhoneme(nn.Module):
         coordinates = torch.nan_to_num(landmarks).reshape(batch * steps, -1)
         geometry = self.landmark_encoder(torch.cat((coordinates, visibility), dim=1)) * visibility
         encoded = self.fusion(torch.cat((images, geometry), dim=1)).reshape(batch, steps, -1).transpose(1, 2)
-        return self.classifier(self.temporal(encoded).transpose(1, 2)).transpose(0, 1)
+        return self.classifier(self.temporal(encoded, lengths).transpose(1, 2)).transpose(0, 1)
 
     @property
     def parameter_count(self) -> int:
@@ -199,7 +221,7 @@ class CompactGatedFusionVisualPhoneme(nn.Module):
         self.classifier = nn.Linear(width, classes)
 
     def forward(self, video: torch.Tensor, landmarks: torch.Tensor,
-                landmark_mask: torch.Tensor) -> torch.Tensor:
+                landmark_mask: torch.Tensor, lengths: torch.Tensor | None = None) -> torch.Tensor:
         if video.ndim != 5 or video.shape[2] != 1:
             raise ValueError("video must have shape [batch,time,1,height,width]")
         expected = (self.landmark_points, self.coordinate_dimensions)
@@ -216,7 +238,7 @@ class CompactGatedFusionVisualPhoneme(nn.Module):
         gate = self.image_gate_logit.sigmoid()
         encoded = geometry + gate * images
         encoded = encoded.reshape(batch, steps, -1).transpose(1, 2)
-        return self.classifier(self.temporal(encoded).transpose(1, 2)).transpose(0, 1)
+        return self.classifier(self.temporal(encoded, lengths).transpose(1, 2)).transpose(0, 1)
 
     @property
     def image_gate(self) -> float:
@@ -256,13 +278,13 @@ class LargeGatedFusionVisualPhoneme(nn.Module):
             torch.tensor(probability_logit(image_gate_probability))
         )
         dilations = (1, 2, 4, 8, 16, 1, 2, 4, 8, 16)
-        self.temporal = nn.Sequential(
+        self.temporal = MaskedTemporal(
             *(LargeTemporalBlock(width, dilation) for dilation in dilations)
         )
         self.classifier = nn.Linear(width, classes)
 
     def forward(self, video: torch.Tensor, landmarks: torch.Tensor,
-                landmark_mask: torch.Tensor) -> torch.Tensor:
+                landmark_mask: torch.Tensor, lengths: torch.Tensor | None = None) -> torch.Tensor:
         if video.ndim != 5 or video.shape[2] != 1:
             raise ValueError("video must have shape [batch,time,1,height,width]")
         expected = (self.landmark_points, self.coordinate_dimensions)
@@ -282,7 +304,7 @@ class LargeGatedFusionVisualPhoneme(nn.Module):
         ) * visibility
         encoded = geometry + self.image_gate_logit.sigmoid() * images
         encoded = encoded.reshape(batch, steps, -1).transpose(1, 2)
-        return self.classifier(self.temporal(encoded).transpose(1, 2)).transpose(0, 1)
+        return self.classifier(self.temporal(encoded, lengths).transpose(1, 2)).transpose(0, 1)
 
     @property
     def image_gate(self) -> float:
@@ -306,12 +328,13 @@ class LargeVisualPhoneme(nn.Module):
             nn.Linear(192, width), nn.LayerNorm(width), nn.SiLU(inplace=True),
         )
         dilations = (1, 2, 4, 8, 16, 1, 2, 4, 8, 16)
-        self.temporal = nn.Sequential(
+        self.temporal = MaskedTemporal(
             *(LargeTemporalBlock(width, dilation) for dilation in dilations)
         )
         self.classifier = nn.Linear(width, classes)
 
-    def forward_features(self, video: torch.Tensor) -> torch.Tensor:
+    def forward_features(self, video: torch.Tensor,
+                         lengths: torch.Tensor | None = None) -> torch.Tensor:
         if video.ndim != 5 or video.shape[2] != 1:
             raise ValueError("video must have shape [batch,time,1,height,width]")
         batch, steps, channels, height, width = video.shape
@@ -320,10 +343,10 @@ class LargeVisualPhoneme(nn.Module):
         ).flatten(1)
         encoded = self.image_projection(images)
         encoded = encoded.reshape(batch, steps, -1).transpose(1, 2)
-        return self.temporal(encoded).transpose(1, 2)
+        return self.temporal(encoded, lengths).transpose(1, 2)
 
-    def forward(self, video: torch.Tensor) -> torch.Tensor:
-        return self.classifier(self.forward_features(video)).transpose(0, 1)
+    def forward(self, video: torch.Tensor, lengths: torch.Tensor | None = None) -> torch.Tensor:
+        return self.classifier(self.forward_features(video, lengths)).transpose(0, 1)
 
     @property
     def parameter_count(self) -> int:
@@ -456,7 +479,7 @@ class AutoAvsrFusionVisualPhoneme(LargeGatedFusionVisualPhoneme):
         )
 
     def forward(self, video: torch.Tensor, landmarks: torch.Tensor,
-                landmark_mask: torch.Tensor) -> torch.Tensor:
+                landmark_mask: torch.Tensor, lengths: torch.Tensor | None = None) -> torch.Tensor:
         expected = (self.landmark_points, self.coordinate_dimensions)
         if video.ndim != 5 or video.shape[2] != 1:
             raise ValueError("video must have shape [batch,time,1,height,width]")
@@ -471,7 +494,7 @@ class AutoAvsrFusionVisualPhoneme(LargeGatedFusionVisualPhoneme):
         ).reshape(batch, steps, -1) * visibility.reshape(batch, steps, 1)
         encoded = geometry + self.image_gate_logit.sigmoid() * images
         return self.classifier(
-            self.temporal(encoded.transpose(1, 2)).transpose(1, 2)
+            self.temporal(encoded.transpose(1, 2), lengths).transpose(1, 2)
         ).transpose(0, 1)
 
 
@@ -521,7 +544,7 @@ class CompactTongueGatedFusionVisualPhoneme(CompactGatedFusionVisualPhoneme):
         return video[..., top:bottom, left:right]
 
     def forward(self, video: torch.Tensor, landmarks: torch.Tensor,
-                landmark_mask: torch.Tensor) -> torch.Tensor:
+                landmark_mask: torch.Tensor, lengths: torch.Tensor | None = None) -> torch.Tensor:
         if video.ndim != 5 or video.shape[2] != 1:
             raise ValueError("video must have shape [batch,time,1,height,width]")
         expected = (self.landmark_points, self.coordinate_dimensions)
@@ -546,7 +569,7 @@ class CompactTongueGatedFusionVisualPhoneme(CompactGatedFusionVisualPhoneme):
         encoded = (geometry + self.image_gate_logit.sigmoid() * images
                    + self.inner_mouth_gate_logit.sigmoid() * observable * inner)
         encoded = encoded.reshape(batch, steps, -1).transpose(1, 2)
-        return self.classifier(self.temporal(encoded).transpose(1, 2)).transpose(0, 1)
+        return self.classifier(self.temporal(encoded, lengths).transpose(1, 2)).transpose(0, 1)
 
     @property
     def inner_mouth_gate(self) -> float:

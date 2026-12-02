@@ -25,6 +25,7 @@ from torch import nn
 
 from VisualPhoneme.data import PHONEMES, ctc_prefix_beam_search
 from VisualPhoneme.evaluate_autoavsr_ctc import edit_counts
+from VisualPhoneme.atomic_io import atomic_save, atomic_write_text
 from VisualPhoneme.thermal import ThermalGuard
 
 LOGGER = logging.getLogger(__name__)
@@ -101,6 +102,30 @@ def piece_targets(rows: list[dict], units: tuple[str, ...], pairs: list[tuple[st
         mismatches += expanded != row["phone_ids"]
         row["base_phone_ids"], row["phone_ids"] = row["phone_ids"], pieces
     return mismatches
+
+
+def piece_pairs(units: tuple[str, ...]) -> list[tuple[str, str]]:
+    """Recover the ordered merges behind a saved phone-piece unit list."""
+    pairs = []
+    for position in range(len(PHONEMES), len(units)):
+        known = set(units[:position])
+        parts = units[position].split("_")
+        splits = [("_".join(parts[:cut]), "_".join(parts[cut:])) for cut in range(1, len(parts))]
+        splits = [pair for pair in splits if pair[0] in known and pair[1] in known]
+        if len(splits) != 1:
+            raise ValueError(f"cannot recover the merge for unit {units[position]!r}")
+        pairs.append(splits[0])
+    return pairs
+
+
+def apply_unit_targets(rows: list[dict], phones: tuple[str, ...]) -> int:
+    """Convert cached phone targets to a saved head's units (stress or pieces); returns mismatches."""
+    phones = tuple(phones)
+    if phones == PHONEMES:
+        return 0
+    if phones == STRESSED_PHONES:
+        return stressed_targets(rows)
+    return piece_targets(rows, phones, piece_pairs(phones))
 
 
 class PhoneHead(nn.Module):
@@ -353,6 +378,7 @@ def main() -> None:
                     or time.monotonic() - started > args.max_minutes * 60):
                 LOGGER.warning("Stopped at step %d before the planned %d; run is incomplete",
                                step - 1, args.steps)
+                step -= 1  # this step never ran
                 break
             indices = [trainable[i] for i in
                        generator.choice(len(trainable), args.batch_size, replace=False).tolist()]
@@ -378,10 +404,10 @@ def main() -> None:
                             if "phone_greedy_per" in selected else "")
                 if best is None or selected["greedy_per"] < best["test_select"]["greedy_per"]:
                     best = record
-                    torch.save({"head": head.state_dict(), "step": step, "config": config,
-                                "phones": phones}, args.output / "best.pt")
-        torch.save({"head": head.state_dict(), "step": step, "config": config,
-                    "phones": phones}, args.output / "last.pt")
+                    atomic_save({"head": head.state_dict(), "step": step, "config": config,
+                                 "phones": phones}, args.output / "best.pt")
+        atomic_save({"head": head.state_dict(), "step": step, "config": config,
+                     "phones": phones}, args.output / "last.pt")
         if best is None:
             raise RuntimeError("no evaluation was completed")
         head.load_state_dict(torch.load(args.output / "best.pt", weights_only=True)["head"])
@@ -399,7 +425,7 @@ def main() -> None:
             "seconds": time.monotonic() - started,
             "finished_utc": datetime.now(timezone.utc).isoformat(),
         }
-    (args.output / "metrics.json").write_text(json.dumps(final, indent=2) + "\n")
+    atomic_write_text(args.output / "metrics.json", json.dumps(final, indent=2) + "\n")
     if head.layer_logits is not None:
         LOGGER.info("learned layer weights: %s", [round(w, 3) for w in head.layer_logits.softmax(0).tolist()])
     for name in ("test_select", "test_report", "validation_eligible_seen_by_encoder"):

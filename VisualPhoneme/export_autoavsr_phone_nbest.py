@@ -10,7 +10,7 @@ from pathlib import Path
 
 import torch
 
-from VisualPhoneme.train_autoavsr_phone_head import Split, build_head, evaluate
+from VisualPhoneme.train_autoavsr_phone_head import Split, apply_unit_targets, build_head, evaluate
 
 
 def main() -> None:
@@ -28,10 +28,13 @@ def main() -> None:
     split = Split(args.features, device)
     start, stop = (int(part) if part else None for part in args.rows.split(":"))
     indices = list(range(len(split.rows)))[start:stop]
-    head = build_head(config, split.features.shape[1]).to(device)
+    phones = tuple(checkpoint["phones"])
+    apply_unit_targets(split.rows, phones)
+    head = build_head(config, split.features.shape[-1]).to(device)
     head.load_state_dict(checkpoint["head"])
     metrics = evaluate(head, split, indices, beam=True,
-                       hypotheses_path=args.output / "phone-hypotheses.jsonl", top_n=args.top_n)
+                       hypotheses_path=args.output / "phone-hypotheses.jsonl", top_n=args.top_n,
+                       phones=phones)
     metrics.update(head=str(args.head), head_step=checkpoint["step"], features=str(args.features),
                    rows=args.rows, top_n=args.top_n)
     (args.output / "metrics.json").write_text(json.dumps(metrics, indent=2) + "\n")

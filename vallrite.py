@@ -174,7 +174,8 @@ def phonemes_to_text(
     )
     if adapter is not None:
         model = PeftModel.from_pretrained(model, adapter, local_files_only=True)
-    model = model.eval()
+    device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
+    model = model.to(device).eval()
     unit = "word" if word_mode else "sentence"
     prompt_lines = [
         f"Convert the visual speech phonemes into the most likely English {unit}.",
@@ -199,7 +200,7 @@ def phonemes_to_text(
             ]
         )
     prompt = "\n".join(prompt_lines)
-    inputs = tokenizer(prompt, return_tensors="pt")
+    inputs = tokenizer(prompt, return_tensors="pt").to(device)
     with torch.inference_mode():
         generated = model.generate(
             **inputs,

@@ -95,6 +95,8 @@ def download(segment: Segment, output_dir: Path) -> tuple[Path | None, str]:
                 -1
             ] if message else f"yt-dlp exited {result.returncode}"
 
+        # An interrupted ffmpeg must not leave a file that later counts as "already present".
+        partial = destination.with_name(destination.stem + ".partial.mp4")
         ffmpeg = shutil.which("ffmpeg")
         if not ffmpeg:
             return None, "ffmpeg is required to trim downloaded sources"
@@ -121,15 +123,16 @@ def download(segment: Segment, output_dir: Path) -> tuple[Path | None, str]:
                 "-c",
                 "copy",
                 "-y",
-                str(destination),
+                str(partial),
             ],
             capture_output=True,
             text=True,
             check=False,
         )
-        if trim.returncode == 0 and destination.exists():
+        if trim.returncode == 0 and partial.exists():
+            partial.replace(destination)
             return destination, "downloaded"
-        destination.unlink(missing_ok=True)
+        partial.unlink(missing_ok=True)
         message = (trim.stderr or trim.stdout).strip().splitlines()
         return None, message[-1] if message else f"ffmpeg exited {trim.returncode}"
 

@@ -13,6 +13,9 @@ import time
 
 LOGGER = logging.getLogger("visual_phoneme.thermal")
 CPU_DRIVERS = {"coretemp", "k10temp", "k8temp", "zenpower"}
+# Missing readings pause training, but not forever: after this long the trainer is
+# resumed and asked to stop at its next PAUSE check (it checkpoints there).
+UNAVAILABLE_LIMIT_SECONDS = 300.0
 
 
 def temperatures(gpu_required: bool) -> tuple[float | None, float | None]:
@@ -120,9 +123,12 @@ class ThermalGuard:
         self.process.wait(timeout=10)
 
 
-def monitor(parent: int, output_dir: Path, gpu_required: bool):
+def monitor(parent: int, output_dir: Path, gpu_required: bool,
+            unavailable_limit: float = UNAVAILABLE_LIMIT_SECONDS):
     tree = ProcessTree(parent)
     running = True
+    unavailable_since = None
+    gave_up = False
 
     def shutdown(_signum, _frame):
         nonlocal running
@@ -146,6 +152,21 @@ def monitor(parent: int, output_dir: Path, gpu_required: bool):
                 finally:
                     tree.signal_stopped(signal.SIGKILL)
                 return
+            if action == "unavailable":
+                now = time.monotonic()
+                unavailable_since = now if unavailable_since is None else unavailable_since
+                if now - unavailable_since >= unavailable_limit:
+                    if not gave_up:
+                        gave_up = True
+                        LOGGER.error("Temperatures unavailable for %.0fs (GPU=%s CPU=%s); resuming "
+                                     "training and requesting a pause via %s", now - unavailable_since,
+                                     gpu, cpu, output_dir / "PAUSE")
+                        (output_dir / "PAUSE").touch()
+                    # Still obey whichever sensor does report a temperature.
+                    action = thermal_action(gpu, 0.0 if cpu is None else cpu,
+                                            bool(tree.stopped), False)
+            else:
+                unavailable_since, gave_up = None, False
             if action in {"cool", "unavailable"}:
                 tree.stop()
                 if action != previous:
