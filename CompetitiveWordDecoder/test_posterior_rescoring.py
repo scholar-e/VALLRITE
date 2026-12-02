@@ -33,6 +33,25 @@ class PosteriorRescoringTest(unittest.TestCase):
         self.assertIs(select(groups, {"ctc": 1, "ranker": 1.5, "words": 0, "unknown": 0}), groups[0])
         self.assertIs(select(groups, {"ctc": 0, "ranker": 0, "words": 1, "unknown": 0}), groups[0])
 
+    def test_zero_ctc_weight_ignores_infeasible_ctc(self):
+        # 0 * -inf is nan; a zero weight must leave an infeasible (ctc=-inf) sentence selectable.
+        groups = [{"ctc": -math.inf, "ranker": -1.0, "words_count": 3, "unknown": 0, "first_index": 0},
+                  {"ctc": -2.0, "ranker": -3.0, "words_count": 3, "unknown": 0, "first_index": 1}]
+        self.assertIs(select(groups, {"ctc": 0, "ranker": 1, "words": 0, "unknown": 0}), groups[0])
+        self.assertIs(select(groups, {"ctc": 1, "ranker": 1, "words": 0, "unknown": 0}), groups[1])
+
+    def test_zero_weights_never_give_nan_scores(self):
+        from CompetitiveWordDecoder.posterior_decoder_rescoring import errors, score
+        from CompetitiveWordDecoder.posterior_fused_decoding import Hypothesis
+        infeasible = {"decoder": -1.0, "ctc": -math.inf, "words": 2, "unknown": 0, "errors": 0}
+        feasible = {"decoder": -5.0, "ctc": -3.0, "words": 2, "unknown": 0, "errors": 2}
+        self.assertEqual(score(infeasible, (0.0, 0.0, 0.0)), -1.0)
+        # Before the fix the nan-scored first candidate won max() no matter its order.
+        self.assertEqual(errors([{"candidates": [feasible, infeasible]}], (0.0, 0.0, 0.0)), 0)
+        self.assertEqual(errors([{"candidates": [infeasible, feasible]}], (1.0, 0.0, 0.0)), 2)
+        hypothesis = Hypothesis([], "", -1.0, ["a"], 0, -math.inf, None, -1)
+        self.assertEqual(hypothesis.score({"ctc": 0.0, "words": 0.0, "unknown": -5.0}), -1.0)
+
     def test_incremental_extension_matches_whole_sequence_likelihood(self):
         torch.manual_seed(1)
         log_probabilities = torch.randn(12, 5).log_softmax(-1).double()
@@ -64,3 +83,21 @@ class LanguageModelFeatureTest(unittest.TestCase):
         base = {"ctc": 1, "ranker": 0, "words": 0, "unknown": 0}
         self.assertIs(select(groups, base), groups[0])
         self.assertIs(select(groups, {**base, "lm": 0.1}), groups[1])
+
+
+class PooledFitTest(unittest.TestCase):
+    def test_vectorised_fit_matches_grid_search(self):
+        import random
+        from CompetitiveWordDecoder import posterior_rescoring as rescoring
+        from CompetitiveWordDecoder.pooled_rescoring import fit
+        rng = random.Random(0)
+        clips = [{"groups": [{"ctc": rng.uniform(-30, 0), "ranker": rng.uniform(-5, 0), "words_count": rng.randint(1, 9),
+                              "unknown": rng.randint(0, 1), "lm": rng.uniform(-60, -5), "errors": rng.randint(0, 6), "first_index": i}
+                             for i in range(rng.randint(1, 6))]} for _ in range(40)]
+        saved = dict(rescoring.GRID)
+        rescoring.GRID.update(words=(-1.0, 0.0, 1.0), lm=(0.0, 0.5, 1.0))
+        try:
+            expected = rescoring.fit(clips, rescoring.FEATURES + ("lm",))
+            self.assertEqual(fit(clips, rescoring.FEATURES + ("lm",))[1], expected[1])
+        finally:
+            rescoring.GRID.clear(); rescoring.GRID.update(saved)

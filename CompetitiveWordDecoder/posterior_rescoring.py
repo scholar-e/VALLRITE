@@ -85,17 +85,27 @@ def sentence_groups(candidates: list[dict], log_probabilities: torch.Tensor,
             "paths": len(entries), "phones": len(phones),
             "best_path": max(e["phone_path_log_score"] for _, _, e in entries),
             "best_decoder": max(e["decoder_log_probability"] for _, _, e in entries),
+            # pooled path sets (pooled_rescoring.py): how many phone decoders produced it; decoder-only evidence,
+            # comparable across sets whose phone path scores come from different models
+            "sources": len({e.get("source") for _, _, e in entries}),
+            "decoder": logsumexp([e["decoder_log_probability"] for _, _, e in entries]),
         })
     return result
 
 
+COLUMNS = {"ctc": "ctc", "ranker": "ranker", "words": "words_count", "unknown": "unknown", "lm": "lm",
+           "sources": "sources", "decoder": "decoder"}
+
+
+def weighted_score(group: dict, weights: dict) -> float:
+    """Weighted sum of a group's features; non-finite totals become -inf."""
+    # Zero-weight terms are skipped: 0 * -inf (an infeasible CTC) would be nan.
+    value = sum(weight * group.get(COLUMNS[name], 0.0) for name, weight in weights.items() if weight)
+    return value if math.isfinite(value) else -math.inf
+
+
 def select(groups: list[dict], weights: dict) -> dict:
-    def score(group):
-        value = (weights["ctc"] * group["ctc"] + weights["ranker"] * group["ranker"]
-                 + weights["words"] * group["words_count"] + weights["unknown"] * group["unknown"]
-                 + weights.get("lm", 0.0) * group.get("lm", 0.0))
-        return value if math.isfinite(value) else -math.inf
-    return max(groups, key=lambda group: (score(group), -group["first_index"]))
+    return max(groups, key=lambda group: (weighted_score(group, weights), -group["first_index"]))
 
 
 def word_errors(clips: list[dict], weights: dict) -> int:
@@ -136,6 +146,8 @@ GRID = {
     "words": tuple(x / 2 for x in range(-4, 13)),
     "unknown": (-20.0, -10.0, -5.0, -2.0, 0.0),
     "lm": (0.0, 0.1, 0.2, 0.3, 0.5, 0.75, 1.0),
+    "sources": (0.0, 0.5, 1.0, 2.0, 4.0),
+    "decoder": (0.0, 0.1, 0.2, 0.3, 0.5, 0.75, 1.0, 1.5, 2.0, 3.0, 5.0),
 }
 
 
@@ -143,7 +155,7 @@ def fit(clips: list[dict], features: tuple[str, ...] = FEATURES) -> tuple[dict, 
     best = None
     for values in itertools.product(*(GRID[name] for name in features)):
         weights = dict(zip(features, values))
-        if not weights["ctc"] and not weights["ranker"]:
+        if not weights["ctc"] and not weights.get("ranker") and not weights.get("decoder"):
             continue
         errors = word_errors(clips, weights)
         if best is None or errors < best[1]:
@@ -167,7 +179,7 @@ def summary(clips: list[dict], weights: dict) -> dict:
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--head", type=Path,
-                        default=Path("checkpoints/autoavsr-phone-context2-20261102/best.pt"))
+                        default=Path("checkpoints/autoavsr-phone-C-masked-20261106/best.pt"))
     parser.add_argument("--features", type=Path,
                         default=Path("checkpoints/autoavsr-features-20261102/test"))
     parser.add_argument("--select-scores", type=Path, nargs="+", required=True,
