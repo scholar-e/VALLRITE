@@ -25,6 +25,13 @@ class GridEvaluationTests(unittest.TestCase):
         self.assertAlmostEqual(sum(p["prior"] for p in words["again"]["pronunciations"]), 1)
         self.assertEqual(words["lettera"]["pronunciations"][0]["phones"], ["EY"])
 
+    def test_spelled_out_letter_pronunciation_is_rejected(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "grid.dict"
+            path.write_text("lettera EY1\nlettera L EH1 T ER0 AH0\n")
+            with self.assertRaisesRegex(ValueError, "spelled out"):
+                build_lexicon(path)
+
 
 if __name__ == "__main__":
     unittest.main()

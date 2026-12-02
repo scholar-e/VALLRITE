@@ -87,8 +87,10 @@ class Hypothesis:
             words_done, unknown, ctc, state, last)
 
     def score(self, weights: dict) -> float:
-        return (self.llm + weights["ctc"] * self.ctc + weights["words"] * len(self.words)
-                + weights["unknown"] * self.unknown)
+        # Zero-weight terms are skipped: 0 * -inf (an infeasible CTC) would be nan, which breaks sorting.
+        terms = ((weights["ctc"], self.ctc), (weights["words"], len(self.words)),
+                 (weights["unknown"], self.unknown))
+        return self.llm + sum(weight * value for weight, value in terms if weight)
 
 
 @torch.inference_mode()
@@ -167,6 +169,7 @@ def fused_beam_search(model, tokenizer, prompt: str, log_ctc: torch.Tensor,
                                        torch.tensor([hypothesis.ctc]),
                                        [[p for word in new_words for p in pronounce(word)]])
             hypothesis.words = done
+            hypothesis.unknown += sum(not pronounce(word) for word in new_words)
             hypothesis.ctc = float(sequence_log_probability(states)[0])
             finished.append(hypothesis)
     finished.sort(key=lambda h: -h.score(weights))
@@ -181,7 +184,7 @@ def main() -> None:
                         help="phone-hypotheses.jsonl; the rank-1 path is the prompt")
     parser.add_argument("--adapter", type=Path, required=True)
     parser.add_argument("--head", type=Path,
-                        default=Path("checkpoints/autoavsr-phone-context2-20261102/best.pt"))
+                        default=Path("checkpoints/autoavsr-phone-C-masked-20261106/best.pt"))
     parser.add_argument("--features", type=Path,
                         default=Path("checkpoints/autoavsr-features-20261102/test"))
     parser.add_argument("--output", type=Path, required=True)
@@ -198,9 +201,17 @@ def main() -> None:
                         handlers=[logging.FileHandler(args.output / "decode.log"),
                                   logging.StreamHandler()], force=True)
     weights = {"ctc": args.ctc_weight, "words": args.word_bonus, "unknown": args.unknown_penalty}
-    (args.output / "config.json").write_text(json.dumps(
-        {**{k: str(v) if isinstance(v, Path) else v for k, v in vars(args).items()},
-         "weights": weights, "model": MODEL, "revision": REVISION}, indent=2) + "\n")
+    config = {**{k: str(v) if isinstance(v, Path) else v for k, v in vars(args).items()},
+              "weights": weights, "model": MODEL, "revision": REVISION}
+    config_path = args.output / "config.json"
+    if config_path.exists():  # resuming appends to nbest.jsonl, so every setting except --limit must match
+        previous = json.loads(config_path.read_text())
+        changed = sorted(k for k in config.keys() | previous.keys()
+                         if k != "limit" and config.get(k) != previous.get(k))
+        if changed:
+            raise SystemExit(f"{args.output} was decoded with different settings ({', '.join(changed)}); "
+                             "use a new --output")
+    config_path.write_text(json.dumps(config, indent=2) + "\n")
     stopping = False
 
     def stop(*_):
@@ -224,7 +235,12 @@ def main() -> None:
     output_path = args.output / "nbest.jsonl"
     done = set()
     if output_path.exists():
-        done = {json.loads(line)["clip_id"] for line in output_path.read_text().splitlines()}
+        text = output_path.read_text()
+        if text and not text.endswith("\n"):  # killed mid-write: drop the partial last line, redo that clip
+            text = text[:text.rfind("\n") + 1]
+            output_path.write_text(text)
+            LOGGER.warning("Dropped a truncated last line of %s", output_path)
+        done = {json.loads(line)["clip_id"] for line in text.splitlines()}
     started = time.monotonic()
     with output_path.open("a") as handle:
         for count, row in enumerate(records, 1):

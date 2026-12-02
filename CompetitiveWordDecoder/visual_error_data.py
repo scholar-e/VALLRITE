@@ -18,12 +18,16 @@ def build_rows(source, heldout, train_manifest, mode='mixed'):
     allowed={r['clip_id'] for r in map(json.loads,Path(train_manifest).read_text().splitlines())}
     if any(r['clip_id'] in heldout_ids or r['clip_id'] not in allowed for r in records):
         raise ValueError('visual-error source contains non-training or held-out IDs')
+    from CompetitiveWordDecoder.prepare_source_disjoint import video_id
+    # One clip per source video, so train and validation never share a video (or one with held-out clips).
+    videos={video_id(r['clip_id']) for r in excluded}
     unique=[]; seen=set()
     for row in records:
         text=' '.join(words(' '.join(row['reference_words'])))
-        if not text or text in texts or text in seen:
+        video=video_id(row['clip_id'])
+        if not text or text in texts or text in seen or video in videos:
             continue
-        seen.add(text); unique.append(row)
+        seen.add(text); videos.add(video); unique.append(row)
     random.Random(42).shuffle(unique)
     if len(unique)<1100:
         raise ValueError('need 1100 unique eligible training clips')

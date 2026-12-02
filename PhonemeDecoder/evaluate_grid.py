@@ -15,6 +15,7 @@ import torch
 from torch.utils.data import DataLoader
 
 from PhonemeDecoder.decoder import Lexicon, PHONES, StreamingDecoder, probabilities_from_logits
+from PhonemeDecoder.evaluate_qwen_direct import edit_distance
 from VisualPhoneme.data import (GridClips, collate_clips, collate_fusion_clips,
                                 collate_landmark_clips, greedy_decode)
 from VisualPhoneme.model import (CompactFusionVisualPhoneme,
@@ -56,6 +57,10 @@ def build_lexicon(path: Path) -> dict:
         phones = tuple(re.sub(r"\d", "", phone).upper() for phone in fields[1:])
         if any(phone not in PHONES for phone in phones):
             raise ValueError(f"unknown phone on dictionary row {line_number}")
+        # GRID speakers say the letter name; a g2p reading of "letterX" as a word is junk.
+        if word.startswith("letter") and phones[:4] == ("L", "EH", "T", "ER"):
+            raise ValueError(f"'{word}' on dictionary row {line_number} is spelled out, "
+                             "not the spoken letter")
         pronunciations.setdefault(word, set()).add(phones)
     words = []
     for word, variants_set in sorted(pronunciations.items()):
@@ -72,20 +77,6 @@ def build_lexicon(path: Path) -> dict:
     document = {"phone_inventory": list(PHONES), "words": words}
     Lexicon(document)
     return document
-
-
-def edit_distance(reference: list[str], hypothesis: list[str]) -> int:
-    previous = list(range(len(hypothesis) + 1))
-    for row, expected in enumerate(reference, 1):
-        current = [row]
-        for column, actual in enumerate(hypothesis, 1):
-            current.append(min(
-                previous[column] + 1,
-                current[column - 1] + 1,
-                previous[column - 1] + (expected != actual),
-            ))
-        previous = current
-    return previous[-1]
 
 
 def reference_for(dataset: GridClips, clip_id: str) -> tuple[list[str], list[str]]:

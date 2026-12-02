@@ -11,12 +11,12 @@ from datetime import datetime, timezone
 import json
 import logging
 from pathlib import Path
-import re
 import sys
 import time
 
+from PhonemeDecoder.evaluate_qwen_direct import edit_distance, words  # noqa: F401 (re-exported)
+
 LOGGER = logging.getLogger("competitive_word_decoder.vallr_qwen")
-WORD_RE = re.compile(r"[a-z]+(?:'[a-z]+)*")
 
 
 def configure_logging(path: Path) -> None:
@@ -41,19 +41,6 @@ def vallr_prompt(phones: list[str]) -> str:
     return "<S2S>\n<PHONEMES>\n" + " ".join(phones) + "\n</PHONEMES>\n<TEXT>\n"
 
 
-def words(text: str) -> list[str]:
-    return WORD_RE.findall(text.lower())
-
-
-def edit_distance(reference: list[str], hypothesis: list[str]) -> int:
-    previous = list(range(len(hypothesis) + 1))
-    for row, expected in enumerate(reference, 1):
-        current = [row]
-        for column, actual in enumerate(hypothesis, 1):
-            current.append(min(current[-1] + 1, previous[column] + 1,
-                               previous[column - 1] + (expected != actual)))
-        previous = current
-    return previous[-1]
 
 
 def parse_args() -> argparse.Namespace:
@@ -128,7 +115,7 @@ def main() -> None:
     total_words = top_errors = oracle_errors = exact_hits = 0
     details = []
     for record, texts in zip(records, generated, strict=True):
-        reference = record["reference_words"]
+        reference = words(" ".join(record["reference_words"]))
         hypotheses = []
         errors = []
         for phone_hypothesis, text in zip(record["phone_hypotheses"], texts, strict=True):

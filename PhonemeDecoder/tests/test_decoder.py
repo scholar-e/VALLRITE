@@ -93,3 +93,32 @@ class DecoderTests(unittest.TestCase):
         self.assertEqual(max(range(40), key=rows[0].__getitem__), 27)
         with self.assertRaises(ValueError):
             probabilities_from_logits(logits, PHONES[::-1])
+
+
+class CommandLineTests(unittest.TestCase):
+    def run_cli(self, inventory):
+        import subprocess, sys, tempfile
+        with tempfile.TemporaryDirectory() as directory:
+            folder = Path(directory)
+            (folder/'lexicon.json').write_text(json.dumps({'phone_inventory': inventory, 'words': [
+                {'id': 'bee', 'text': 'bee', 'pronunciations': [
+                    {'id': 'bee', 'phones': ['B', 'IY'], 'prior': 1}]}]}))
+            (folder/'emissions.json').write_text(json.dumps(
+                {'vocabulary': list(VOCABULARY), 'probabilities': [row('B'), row('IY')]}))
+            result = subprocess.run(
+                [sys.executable, '-m', 'PhonemeDecoder', str(folder/'emissions.json'),
+                 '--lexicon', str(folder/'lexicon.json'), '--output', str(folder/'out.json')],
+                cwd=ROOT.parent, capture_output=True, text=True)
+            output = json.loads((folder/'out.json').read_text()) if result.returncode == 0 else None
+        return result, output
+
+    def test_matching_inventory_decodes(self):
+        result, output = self.run_cli(list(PHONES))
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(output['candidates'][0]['text'], 'bee')
+
+    def test_reordered_inventory_is_rejected(self):
+        result, output = self.run_cli(list(reversed(PHONES)))
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn('phone_inventory order', result.stderr)
+        self.assertIsNone(output)

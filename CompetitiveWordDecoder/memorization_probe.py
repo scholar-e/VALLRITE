@@ -14,15 +14,11 @@ import json
 import logging
 from pathlib import Path
 import random
-import re
 import urllib.request
 
+from PhonemeDecoder.evaluate_qwen_direct import words
+
 LOGGER = logging.getLogger(__name__)
-WORD = re.compile(r"[a-z]+(?:'[a-z]+)*")
-
-
-def words(text: str) -> list[str]:
-    return WORD.findall(text.lower())
 
 
 def sentences(manifest: Path, limit: int | None, seed: int) -> list[list[str]]:

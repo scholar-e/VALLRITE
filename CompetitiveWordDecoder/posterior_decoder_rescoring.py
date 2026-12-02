@@ -86,9 +86,9 @@ def sentence_log_probabilities(batcher: Batcher, data: PosteriorSet, row: dict,
 
 
 def score(candidate: dict, weights: tuple) -> float:
-    ctc_weight, word_weight, unknown_weight = weights
-    return (candidate["decoder"] + ctc_weight * candidate["ctc"] + word_weight * candidate["words"]
-            + unknown_weight * candidate["unknown"])
+    # Zero-weight terms are skipped: 0 * -inf (an infeasible CTC) would be nan, which breaks max().
+    terms = zip(weights, (candidate["ctc"], candidate["words"], candidate["unknown"]), strict=True)
+    return candidate["decoder"] + sum(weight * value for weight, value in terms if weight)
 
 
 def errors(clips: list[dict], weights: tuple) -> int:

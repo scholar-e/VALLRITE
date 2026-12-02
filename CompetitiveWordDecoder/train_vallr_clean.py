@@ -11,6 +11,8 @@ import re
 import signal
 import time
 
+from PhonemeDecoder.evaluate_qwen_direct import edit_distance, words  # noqa: F401 (edit_distance re-exported)
+
 LOG = logging.getLogger(__name__)
 MODEL = "meta-llama/Llama-3.2-3B-Instruct"
 REVISION = "0cb88a4f764b7a12671c53f0838cd831a0843b95"
@@ -25,15 +27,15 @@ def adapter_base(adapter) -> tuple[str, str | None, "torch.dtype"]:
     name = json.loads((Path(adapter) / "adapter_config.json").read_text())["base_model_name_or_path"]
     return (MODEL, REVISION, torch.float16) if name == MODEL else (name, None, torch.bfloat16)
 TAGS = ["<S2S>", "<PHONEMES>", "</PHONEMES>", "<TEXT>"]
+# Upstream recipe tokenization: keeps case for UNK(word) prompts and the frozen dedup key. WER uses words().
 WORD = re.compile(r"[A-Za-z']+")
 
 
 def example(text):
     import pronouncing
     text = text.strip()
-    words = WORD.findall(text)
     phones, unknown = [], 0
-    for word in words:
+    for word in WORD.findall(text):
         entries = pronouncing.phones_for_word(word.lower())
         if entries:
             phones.append(re.sub(r"\d", "", entries[0]))
@@ -83,15 +85,6 @@ def encode_eos(row, tokenizer, max_length=512):
 
 
 
-def edit_distance(reference, hypothesis):
-    previous = list(range(len(hypothesis) + 1))
-    for i, word in enumerate(reference, 1):
-        current = [i]
-        for j, other in enumerate(hypothesis, 1):
-            current.append(min(current[-1]+1, previous[j]+1,
-                               previous[j-1]+(word != other)))
-        previous = current
-    return previous[-1]
 
 
 def evaluate_clean(model, tokenizer, rows, output, paused, max_new_tokens=256, eos_token_id=None,
@@ -123,8 +116,8 @@ def evaluate_clean(model, tokenizer, rows, output, paused, max_new_tokens=256, e
             ids = generated[0, len(prefix):].tolist()
             prediction = tokenizer.decode(ids, skip_special_tokens=True)  # EOS mode retains skip_special_tokens
             capped += int(len(ids) == max_new_tokens)
-            reference = WORD.findall(row["target"].lower())
-            hypothesis = WORD.findall(prediction.lower())
+            reference = words(row["target"])
+            hypothesis = words(prediction)
             errors = edit_distance(reference, hypothesis)
             for name in ("all", "dictionary_only"):
                 if name == "dictionary_only" and row["unknown_words"]:
@@ -141,7 +134,7 @@ def evaluate_clean(model, tokenizer, rows, output, paused, max_new_tokens=256, e
                 LOG.info("Clean test progress %s / %s", index+1, len(rows))
     for group in totals.values():
         group["wer"] = group["edits"] / group["words"] if group["words"] else None
-    result = {"split": split, "normalization": "lowercase ASCII words/apostrophes",
+    result = {"split": split, "normalization": "lowercase [a-z]+(?:'[a-z]+)*, same as the LRS3 evaluators",
               "skipped_length": skipped, "generation_cap": max_new_tokens,
               "capped_generations": capped, "metrics": totals}
     (output / "clean-test-metrics.json").write_text(json.dumps(result, indent=2)+"\n")

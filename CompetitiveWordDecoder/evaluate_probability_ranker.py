@@ -13,6 +13,7 @@ from CompetitiveWordDecoder.evaluate_vallr_qwen import vallr_prompt
 from CompetitiveWordDecoder.train_vallr_clean import adapter_base, edit_distance
 from PhonemeDecoder.evaluate_qwen_direct import words
 from CompetitiveWordDecoder.generated_tokens import scoring_tokens
+from CompetitiveWordDecoder.posterior_rescoring import logsumexp
 
 LOG = logging.getLogger(__name__)
 
@@ -20,11 +21,6 @@ LOG = logging.getLogger(__name__)
 def sha(path):
     with Path(path).open('rb') as handle:
         return hashlib.file_digest(handle, 'sha256').hexdigest()
-
-
-def logsumexp(values):
-    largest = max(values)
-    return largest + math.log(sum(math.exp(v-largest) for v in values))
 
 
 def choose(candidates, length_normalized=False):

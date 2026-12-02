@@ -21,7 +21,7 @@ class TestBuildRows(unittest.TestCase):
         train_manifest_lines = []
         for cid in all_clip_ids:
             record = {
-                'clip_id': cid,
+                'clip_id': f'trainval/v{cid}/00001',
                 'reference_words': f'word{chr(97 + cid // 676)}{chr(97 + cid // 26 % 26)}{chr(97 + cid % 26)}',
                 'reference_phones': ['B', 'AA'],
                 'phone_hypotheses': [{'rank': 1, 'phones': ['P', 'AA'], 'ctc_log_score': -10.0}]
@@ -34,7 +34,7 @@ class TestBuildRows(unittest.TestCase):
         source_data = []
         for cid in range(1150):  # clips 0-1149 (enough to get >=1100 after filtering)
             record = {
-                'clip_id': cid,
+                'clip_id': f'trainval/v{cid}/00001',
                 'reference_words': f'word{chr(97 + cid // 676)}{chr(97 + cid // 26 % 26)}{chr(97 + cid % 26)}',
                 'reference_phones': ['B', 'AA'],
                 'phone_hypotheses': [{'rank': 1, 'phones': ['P', 'AA'], 'ctc_log_score': -10.0}]
@@ -44,7 +44,7 @@ class TestBuildRows(unittest.TestCase):
         heldout_data = []
         for cid in range(2000, 3000):  # clips 2000-2999 (disjoint from source)
             record = {
-                'clip_id': cid,
+                'clip_id': f'trainval/v{cid}/00001',
                 'reference_words': f'word{chr(97 + cid // 676)}{chr(97 + cid // 26 % 26)}{chr(97 + cid % 26)}',
                 'reference_phones': ['B', 'AA'],
                 'phone_hypotheses': [{'rank': 1, 'phones': ['P', 'AA'], 'ctc_log_score': -10.0}]
@@ -73,6 +73,18 @@ class TestBuildRows(unittest.TestCase):
         self.assertEqual(len(train_ids), 2000)
         self.assertEqual(len(val_ids), 200)
         self.assertFalse(set(train_ids) & set(val_ids))
+
+    def test_one_clip_per_source_video(self):
+        """A second clip of an already used video is dropped, so splits never share a video."""
+        rows = [json.loads(line) for line in self.source_path.read_text().splitlines()]
+        rows.insert(1, dict(rows[0], clip_id='trainval/v0/00002', reference_words='different words'))
+        self.source_path.write_text('\n'.join(json.dumps(r) for r in rows))
+        manifest = self.train_manifest_path.read_text() + '\n' + json.dumps({'clip_id': 'trainval/v0/00002'})
+        self.train_manifest_path.write_text(manifest)
+        result, _ = build_rows(self.source_path, self.heldout_path, str(self.train_manifest_path))
+        ids = {r['clip_id'] for split in result.values() for r in split}
+        self.assertIn('trainval/v0/00001', ids)
+        self.assertNotIn('trainval/v0/00002', ids)
 
     # ------------------------------------------------------------------
     # Test 2: Clean mode uses only reference_phones (clean prompts duplicated)
@@ -136,7 +148,7 @@ class TestBuildRows(unittest.TestCase):
         """Records with clip_ids in heldout should be rejected."""
         overlapping_data = [
             {
-                'clip_id': 2000,
+                'clip_id': 'trainval/v2000/00001',
                 'reference_words': 'wordabc',
                 'reference_phones': ['B'],
                 'phone_hypotheses': [{'rank': 1, 'phones': ['P'], 'ctc_log_score': -10.0}]

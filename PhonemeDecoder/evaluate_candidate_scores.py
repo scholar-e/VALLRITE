@@ -10,16 +10,7 @@ import json
 import math
 from pathlib import Path
 
-
-def edit_distance(reference, hypothesis):
-    previous = list(range(len(hypothesis) + 1))
-    for i, expected in enumerate(reference, 1):
-        current = [i]
-        for j, actual in enumerate(hypothesis, 1):
-            current.append(min(current[-1] + 1, previous[j] + 1,
-                               previous[j - 1] + (expected != actual)))
-        previous = current
-    return previous[-1]
+from PhonemeDecoder.evaluate_qwen_direct import edit_distance
 
 
 def load_scores(path: Path):

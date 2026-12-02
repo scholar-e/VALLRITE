@@ -3,7 +3,7 @@ import argparse
 import json
 import logging
 from pathlib import Path
-from .decoder import Lexicon, StreamingDecoder, VOCABULARY
+from .decoder import Lexicon, StreamingDecoder
 
 
 def main():
@@ -17,9 +17,11 @@ def main():
                         format='%(asctime)s %(filename)s:%(lineno)d %(levelname)s %(message)s',
                         handlers=[logging.StreamHandler(), logging.FileHandler(args.output.with_suffix('.log'))])
     data = json.loads(args.emissions.read_text())
-    if tuple(data['vocabulary']) != VOCABULARY:
-        raise ValueError('emission vocabulary mismatch')
-    decoder = StreamingDecoder(Lexicon(json.loads(args.lexicon.read_text())), beam_width=args.beam_width)
+    lexicon = Lexicon(json.loads(args.lexicon.read_text()))
+    # Rows are indexed by position, so the order must match, not just the phone set.
+    if tuple(data['vocabulary']) != lexicon.vocabulary:
+        raise ValueError('emission vocabulary does not match the lexicon phone_inventory order')
+    decoder = StreamingDecoder(lexicon, beam_width=args.beam_width)
     decoder.accept(data['probabilities'])
     args.output.write_text(json.dumps(decoder.result(), indent=2, allow_nan=False)+'\n')
     logging.info('Decoded %d steps; result=%s', decoder.steps, args.output)

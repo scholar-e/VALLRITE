@@ -51,9 +51,8 @@ def read_lm(paths: list[Path]) -> dict:
 
 
 def evidence(group: dict, weights: dict) -> float:
-    value = (weights["ctc"] * group["ctc"] + weights["words"] * group["words_count"]
-             + weights["unknown"] * group["unknown"] + weights.get("lm", 0.0) * group["lm"])
-    return value if math.isfinite(value) else -math.inf
+    """Weighted evidence without the ranker term (a corrected sentence has no ranker score)."""
+    return rescoring.weighted_score(group, {k: v for k, v in weights.items() if k != "ranker"})
 
 
 def corrected_group(text: str, posterior, lm_scores: dict) -> dict | None:
@@ -86,9 +85,7 @@ def generate(args) -> None:
         for half in ("select", "report"):
             for clip in load_half(half, posteriors, lm_scores):
                 ranked = sorted(clip["groups"], key=lambda g: (
-                    -(weights["ctc"] * g["ctc"] + weights["ranker"] * g["ranker"]
-                      + weights["words"] * g["words_count"] + weights["unknown"] * g["unknown"]
-                      + weights.get("lm", 0.0) * g["lm"]), g["first_index"]))[:5]
+                    -rescoring.weighted_score(g, weights), g["first_index"]))[:5]
                 listing = "\n".join(f"{i}. {' '.join(g['words'])}" for i, g in enumerate(ranked, 1))
                 body = json.dumps({"model": args.model, "prompt": PROMPT.format(candidates=listing),
                                    "max_tokens": 64, "temperature": 0, "stop": ["\n", "<|im_end|>"]}).encode()
