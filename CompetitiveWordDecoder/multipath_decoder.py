@@ -50,9 +50,9 @@ def prompt(paths: list[list[str]]) -> str:
     return f"<S2S>\n<PHONEMES>\n{lines}\n</PHONEMES>\n<TEXT>\n"
 
 
-def load_shown(half: str) -> list[dict]:
+def load_shown(half: str, directories=tuple(SOURCE_PATHS.values())) -> list[dict]:
     sources = [{(r := json.loads(line))["clip_id"]: r for line in (d / half / "phone-hypotheses.jsonl").open()}
-               for d in SOURCE_PATHS.values()]
+               for d in directories]
     return [{"clip_id": clip_id, "reference_phones": row["reference_phones"],
              "reference": words(" ".join(row["reference_words"])),
              "shown": shown_paths([[h["phones"] for h in s[clip_id]["phone_hypotheses"]] for s in sources])}
@@ -108,6 +108,25 @@ def build(args) -> None:
         stats[split] = {"rows": len(rows), "noisy_centre_phone_error_rate": edits / phones}
     (args.output / "metadata.json").write_text(json.dumps({"version": "multipath-synthetic-v1", "seed": args.seed,
                                                            **stats}, indent=2) + "\n")
+    print(json.dumps(stats, indent=2))
+
+
+def build_real(args) -> None:
+    """Option B rows: the five shown paths come from real decoders on noise-degraded training features."""
+    args.output.mkdir(parents=True, exist_ok=True)
+    rows = load_shown("", [args.real_paths / name for name in SOURCE_PATHS])
+    splits = {"train": rows[:-args.validation], "validation": rows[-args.validation:]}
+    stats = {}
+    for split, chosen in splits.items():
+        with (args.output / f"{split}.jsonl").open("w") as handle:
+            for row in chosen:
+                handle.write(json.dumps({"prompt": prompt(row["shown"]), "target": " ".join(row["reference"]),
+                                         "unknown_words": 0, "clip_id": row["clip_id"], "input_kind": "real"}) + "\n")
+        first = sum(sum(edit_counts(r["reference_phones"], r["shown"][0])) for r in chosen)
+        stats[split] = {"rows": len(chosen), "first_path_phone_error_rate":
+                        first / sum(len(r["reference_phones"]) for r in chosen)}
+    (args.output / "metadata.json").write_text(json.dumps({"version": "multipath-real-v1", "source": str(
+        args.real_paths), **stats}, indent=2) + "\n")
     print(json.dumps(stats, indent=2))
 
 
@@ -198,12 +217,13 @@ def evaluate(args) -> None:
 
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("mode", choices=("build", "generate", "evaluate"))
+    parser.add_argument("mode", choices=("build", "real", "generate", "evaluate"))
     parser.add_argument("--train-manifest", type=Path, default=Path("datasets/lrs3/manifests/autoavsr/train.jsonl"))
     parser.add_argument("--noisy", type=int, default=8000)
     parser.add_argument("--clean", type=int, default=2000)
     parser.add_argument("--validation", type=int, default=300)
     parser.add_argument("--seed", type=int, default=20261204)
+    parser.add_argument("--real-paths", type=Path, help="export_degraded_paths output (mode real)")
     parser.add_argument("--adapter", type=Path)
     parser.add_argument("--batch-size", type=int, default=16)
     parser.add_argument("--generations", type=Path)
@@ -213,7 +233,7 @@ def main() -> None:
     parser.add_argument("--output", type=Path, required=True)
     args = parser.parse_args()
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(filename)s:%(lineno)d %(message)s", force=True)
-    {"build": build, "generate": generate, "evaluate": evaluate}[args.mode](args)
+    {"build": build, "real": build_real, "generate": generate, "evaluate": evaluate}[args.mode](args)
 
 
 if __name__ == "__main__":

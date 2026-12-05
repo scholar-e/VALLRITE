@@ -4,17 +4,19 @@
 # Resumable: finished steps are skipped.
 set -euo pipefail
 cd /home/elinzi/Coding/VALLRITE
-A=checkpoints/decoder-qwen9b-multipath-20261204; PY=.venv-qwen/bin/python
+# Option B: ROWS=datasets/decoder-training/multipath-real-20261204 A=checkpoints/decoder-qwen9b-multipath-real-20261204
+A=${A:-checkpoints/decoder-qwen9b-multipath-20261204}; PY=.venv-qwen/bin/python
+ROWS=${ROWS:-datasets/decoder-training/multipath-synthetic-20261204}
 if ! test -f $A/adapter/adapter_model.safetensors; then
   timeout --signal=TERM --kill-after=300s 21000 tools/with-vpa-gpu $PY -m CompetitiveWordDecoder.train_vallr_clean \
-    --model Qwen/Qwen3.5-9B-Base --prepared-rows datasets/decoder-training/multipath-synthetic-20261204 --end-of-answer \
+    --model Qwen/Qwen3.5-9B-Base --prepared-rows $ROWS --end-of-answer \
     --epochs 1 --learning-rate 2e-4 --batch-size 4 --gradient-accumulation 1 --max-minutes 330 --output $A > $A.stdout 2>&1
 fi
 test -f $A/adapter/adapter_model.safetensors || { echo "no adapter"; tail -5 $A/train.log; exit 1; }
 grep -o "step=[0-9]*/[0-9]*.*eval_loss[^,]*" $A/train.log | tail -1
 G=$A-eval/generations.jsonl
-test -f $G || timeout --signal=TERM --kill-after=60s 3600 tools/with-vpa-gpu $PY -m CompetitiveWordDecoder.multipath_decoder generate \
-  --adapter $A/adapter --output $G > $A-generate.log 2>&1
+timeout --signal=TERM --kill-after=60s 3600 tools/with-vpa-gpu $PY -m CompetitiveWordDecoder.multipath_decoder generate \
+  --adapter $A/adapter --output $G >> $A-generate.log 2>&1  # resumes from finished clips
 test -f $A-eval/lm-new.jsonl || timeout 1800 tools/with-vpa-gpu $PY -m CompetitiveWordDecoder.lm_sentence_scores --scores $G \
   --skip checkpoints/phone-attention-union60/lm-scores.jsonl --output $A-eval/lm-new.jsonl > $A-eval/lm.log 2>&1
 timeout 3600 $PY -m CompetitiveWordDecoder.multipath_decoder evaluate --generations $G \

@@ -289,3 +289,17 @@ to combine real ones. Added to the 60-path pool as a candidate with a `multipath
 220 report, given the clip's lowest decoder/ranker score): fitted weight 0.5, test-report 31.79% vs 31.85%
 (-0.06 pts, CI -0.23 to +0.10; better 4, worse 2), a tie. Option B (real paths from degraded training features)
 is the remaining test of the idea.
+
+Multi-path 9B decoder, option B (real paths; `VisualPhoneme/export_degraded_paths.py`,
+`multipath_decoder.py real`, `checkpoints/multipath-real-paths-20261204`,
+`checkpoints/decoder-qwen9b-multipath-real-20261204{,-eval}`): head C and both attention decoders decode 10,600
+training clips (distinct multi-word transcripts, none in test) from cached features plus one seeded Gaussian noise
+pattern, scaled per decoder so each lands near its test PER. The decoders memorised the training clips to
+different degrees: at one scale (sigma 0.52) head C is at 27% greedy PER but the attention decoders at 12%, so
+head C uses 0.52 and attention 1 / 2 use 0.65 / 0.66 (beam PER 26.3 / 25.5 / 26.1%, test 26.7 / 26.0 / 25.8%).
+Each shown path is about 26% PER, as on test, but the paths disagree more: 24% PER between the first shown path
+and the others, against 13% on test-select. 10,300 train + 300 validation rows, same LoRA settings as option A.
+Standalone: 36.93% test-select, **36.53% test-report** (option A 38.32%, single-path 9B 33.66%). In the pool
+(`multipath` weight 4.0, `sources` dropped to 0): test-report 31.56% vs 31.85%, -0.29 pts (CI -0.78 to +0.18;
+better 38, worse 25), a tie. Real paths beat synthetic ones, but reading five paths at once is still worse than
+the single-path decoder plus pooled rescoring.
