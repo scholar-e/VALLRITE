@@ -303,3 +303,19 @@ Standalone: 36.93% test-select, **36.53% test-report** (option A 38.32%, single-
 (`multipath` weight 4.0, `sources` dropped to 0): test-report 31.56% vs 31.85%, -0.29 pts (CI -0.78 to +0.18;
 better 38, worse 25), a tie. Real paths beat synthetic ones, but reading five paths at once is still worse than
 the single-path decoder plus pooled rescoring.
+
+Cross-fitted comparison (`CompetitiveWordDecoder/crossfit_rescoring.py`, `checkpoints/crossfit-rescoring-20261205`):
+weights fitted on each test half and applied to the other, so all 1,321 clips are scored by weights that never
+saw them; paired bootstrap over all clips. WER over the full test set: base 60-path pool 32.72%, decoder+sources
+32.18%, + multi-path A 32.04%, + multi-path B 32.00%, decoder+sources with the wide grid 31.84%.
+
+| comparison | difference | 95% CI | better / worse clips |
+|---|---|---|---|
+| decoder+sources vs base pool | -0.54 | -0.90 to -0.18 | 90 / 56 |
+| + multi-path A vs decoder+sources | -0.14 | -0.29 to 0.00 | 19 / 10 |
+| + multi-path B vs decoder+sources | -0.18 | -0.50 to +0.14 | 72 / 55 |
+| wide grid vs decoder+sources | -0.34 | -0.69 to +0.01 | 79 / 53 |
+
+Only decoder+sources is a clear gain. The wide grid and both multi-path sentences lean the right way but stay
+inside the noise even on the full set; the fitted weights also differ a lot between halves (wide `decoder` 7.5 vs
+3.0, multi-path B `multipath` 4.0 vs 8.0, an edge), so the rescoring is near what 660 fitting clips can support.

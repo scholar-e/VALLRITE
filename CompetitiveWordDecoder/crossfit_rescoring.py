@@ -1,0 +1,76 @@
+"""Cross-fitted comparison of the pooled rescoring systems over the whole test set.
+
+Each system's weights are fitted on one test half and applied to the other, both ways, so every one of the 1,321
+clips is scored by weights that never saw it. Systems are compared with a paired bootstrap over all clips, which
+roughly halves the confidence interval of a single fit-on-select, score-on-report comparison.
+"""
+import argparse
+import json
+import logging
+from pathlib import Path
+
+from CompetitiveWordDecoder import multipath_decoder as multipath
+from CompetitiveWordDecoder import pooled_rescoring as pooled
+from CompetitiveWordDecoder import posterior_rescoring as rescoring
+from CompetitiveWordDecoder.train_vallr_clean import edit_distance
+
+LOGGER = logging.getLogger(__name__)
+MULTIPATH = {"multipath_A": Path("checkpoints/decoder-qwen9b-multipath-20261204-eval/generations.jsonl"),
+             "multipath_B": Path("checkpoints/decoder-qwen9b-multipath-real-20261204-eval/generations.jsonl")}
+# system -> (features, multi-path generations or None, wide grid)
+SYSTEMS = {"base": (pooled.VARIANTS["base"], None, False),
+           "decoder+sources": (pooled.VARIANTS["decoder+sources"], None, False),
+           "multipath_A": (pooled.VARIANTS["decoder+sources"] + ("multipath",), "multipath_A", False),
+           "multipath_B": (pooled.VARIANTS["decoder+sources"] + ("multipath",), "multipath_B", False),
+           "decoder+sources wide": (pooled.VARIANTS["decoder+sources"], None, True)}
+
+
+def crossfit(halves: dict, features: tuple) -> tuple[list[dict], list[list[str]], dict]:
+    """-> clips (select then report), each scored by weights fitted on the other half, and both weight sets."""
+    weights = {half: pooled.fit(clips, features)[0] for half, clips in halves.items()}
+    clips = halves["select"] + halves["report"]
+    picked = pooled.chosen(halves["select"], weights["report"]) + pooled.chosen(halves["report"], weights["select"])
+    return clips, picked, weights
+
+
+def main() -> None:
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--head", type=Path, default=Path("checkpoints/autoavsr-phone-C-masked-20261106/best.pt"))
+    parser.add_argument("--features", type=Path, default=Path("checkpoints/autoavsr-features-20261102/test"))
+    parser.add_argument("--lm9b", type=Path, nargs="+", default=[
+        Path("checkpoints/phone-attention-union60/lm-scores.jsonl"),
+        Path("checkpoints/decoder-qwen9b-multipath-20261204-eval/lm-new.jsonl"),
+        Path("checkpoints/decoder-qwen9b-multipath-real-20261204-eval/lm-new.jsonl")])
+    parser.add_argument("--output", type=Path, required=True)
+    args = parser.parse_args()
+    args.output.mkdir(parents=True, exist_ok=True)
+    logging.basicConfig(level=logging.INFO, format="%(asctime)s %(filename)s:%(lineno)d %(message)s",
+                        handlers=[logging.FileHandler(args.output / "crossfit.log"), logging.StreamHandler()], force=True)
+    posteriors = rescoring.phone_posteriors(args.head, args.features)
+    lm = pooled.read_lm(args.lm9b)
+    rescoring.COLUMNS["multipath"] = "multipath"
+    rescoring.GRID["multipath"] = (0.0, 0.5, 1.0, 2.0, 4.0, 8.0)
+    narrow = dict(rescoring.GRID)
+    picks, result = {}, {}
+    for name, (features, generations, wide) in SYSTEMS.items():
+        rescoring.GRID.clear()
+        rescoring.GRID.update(narrow | (pooled.WIDE if wide else {}))
+        halves = {half: pooled.load_half(half, posteriors, lm) for half in ("select", "report")}
+        if generations:
+            outputs = {(r := json.loads(line))["clip_id"]: r["text"] for line in MULTIPATH[generations].open()}
+            for clips in halves.values():
+                multipath.add_multipath(clips, outputs, posteriors, lm)
+        clips, picks[name], weights = crossfit(halves, features)
+        words = sum(len(c["reference"]) for c in clips)
+        result[name] = {"wer": sum(edit_distance(c["reference"], p) for c, p in zip(clips, picks[name])) / words,
+                        "weights": weights}
+        LOGGER.info("%s: cross-fitted WER %.2f%% %s", name, 100 * result[name]["wer"], weights)
+    for new, old in (("decoder+sources", "base"), ("multipath_A", "decoder+sources"),
+                     ("multipath_B", "decoder+sources"), ("decoder+sources wide", "decoder+sources")):
+        result[f"{new} vs {old}"] = pooled.compare(clips, picks[new], picks[old])
+        LOGGER.info("%s vs %s: %s", new, old, result[f"{new} vs {old}"])
+    (args.output / "metrics.json").write_text(json.dumps(result, indent=2) + "\n")
+
+
+if __name__ == "__main__":
+    main()
