@@ -125,17 +125,21 @@ def generate(args) -> None:
     model.resize_token_embeddings(len(tokenizer), mean_resizing=False)
     model = PeftModel.from_pretrained(model, args.adapter, local_files_only=True).eval()
     args.output.parent.mkdir(parents=True, exist_ok=True)
-    with ThermalGuard(args.output.parent, True), args.output.open("w") as handle, torch.inference_mode():
+    done = {json.loads(line)["clip_id"] for line in args.output.read_text().splitlines()} if args.output.exists() else set()
+    with ThermalGuard(args.output.parent, True), args.output.open("a") as handle, torch.inference_mode():
         for half in ("select", "report"):
-            clips = load_shown(half)
+            clips = [c for c in load_shown(half) if c["clip_id"] not in done]  # resume after a crash
             for start in range(0, len(clips), args.batch_size):
                 batch = clips[start:start + args.batch_size]
                 inputs = tokenizer([prompt(c["shown"]) for c in batch], add_special_tokens=False, padding=True,
                                    return_tensors="pt").to(model.device)
                 out = model.generate(**inputs, do_sample=False, max_new_tokens=96, pad_token_id=tokenizer.pad_token_id,
                                      eos_token_id=tokenizer.eos_token_id, output_scores=True, return_dict_in_generate=True)
-                steps = model.compute_transition_scores(out.sequences, out.scores, normalize_logits=True)
-                for clip, ids, scores in zip(batch, out.sequences[:, inputs["input_ids"].shape[1]:], steps):
+                new_ids = out.sequences[:, inputs["input_ids"].shape[1]:]
+                # per-step log-softmax: stacking all steps over the full vocabulary ran out of GPU memory
+                steps = torch.stack([torch.log_softmax(s.float(), -1).gather(1, new_ids[:, i:i + 1])[:, 0]
+                                     for i, s in enumerate(out.scores)], 1)
+                for clip, ids, scores in zip(batch, new_ids, steps):
                     keep = ids != tokenizer.pad_token_id
                     handle.write(json.dumps({"clip_id": clip["clip_id"], "half": half,
                                              "text": tokenizer.decode(ids[keep], skip_special_tokens=True).strip(),

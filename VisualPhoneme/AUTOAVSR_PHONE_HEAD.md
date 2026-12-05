@@ -277,3 +277,15 @@ decoder+sources weights turn scores into a posterior, softmax(score / T), and th
 expected word edit distance is chosen. Test-select: 32.27% at T = 0 to 0.5 (identical to top-1), worse above
 (32.65% at T = 16), so T = 0 is chosen and test-report stays 31.85%. Score gaps between candidates are many nats
 wide, and agreement is already in the `sources` and summed `decoder` features; consensus adds nothing.
+
+Multi-path 9B decoder, option A (`CompetitiveWordDecoder/multipath_decoder.py`, `tools/run-multipath`,
+`checkpoints/decoder-qwen9b-multipath-20261204{,-eval}`): a fresh Qwen3.5-9B-Base LoRA sees five numbered phone
+paths per prompt and writes one sentence. Training rows are synthetic (8k noisy + 2k clean, LRS3 train
+transcripts): a centre path with head C's measured error profile (27.2% PER) plus four variants at the 13% spread
+seen between real shown paths. One epoch, validation loss 0.609. At test time the five paths are the real head C /
+attention 1 / attention 2 paths, interleaved by rank. Standalone (greedy): 36.75% test-select, **38.32%
+test-report**, much worse than the single-path 9B on head C's top path (33.66%), so synthetic paths do not teach it
+to combine real ones. Added to the 60-path pool as a candidate with a `multipath` flag (new sentences: 203 select /
+220 report, given the clip's lowest decoder/ranker score): fitted weight 0.5, test-report 31.79% vs 31.85%
+(-0.06 pts, CI -0.23 to +0.10; better 4, worse 2), a tie. Option B (real paths from degraded training features)
+is the remaining test of the idea.
