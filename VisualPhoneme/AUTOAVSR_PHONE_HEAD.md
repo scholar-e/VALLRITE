@@ -271,3 +271,9 @@ Wider grid (`pooled_rescoring.py --wide`; `checkpoints/pooled-rescoring-wide-202
 improves a lot (best 31.69%, `decoder` 7.5, `lm` 2.0, `sources` 0) but test-report only to 31.60%, -0.25 pts vs
 31.85% (CI -0.74 to +0.23): a tie. More weight freedom mostly fits the 660 test-select clips; the hand-weighted
 chooser is near its limit (oracle 22.75%).
+
+Consensus (MBR) choice (`CompetitiveWordDecoder/mbr_rescoring.py`, `checkpoints/mbr-rescoring-20261204`): the
+decoder+sources weights turn scores into a posterior, softmax(score / T), and the candidate with the lowest
+expected word edit distance is chosen. Test-select: 32.27% at T = 0 to 0.5 (identical to top-1), worse above
+(32.65% at T = 16), so T = 0 is chosen and test-report stays 31.85%. Score gaps between candidates are many nats
+wide, and agreement is already in the `sources` and summed `decoder` features; consensus adds nothing.

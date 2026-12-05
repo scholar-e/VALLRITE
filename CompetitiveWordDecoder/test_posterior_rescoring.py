@@ -101,3 +101,15 @@ class PooledFitTest(unittest.TestCase):
             self.assertEqual(fit(clips, rescoring.FEATURES + ("lm",))[1], expected[1])
         finally:
             rescoring.GRID.clear(); rescoring.GRID.update(saved)
+
+
+class MbrTest(unittest.TestCase):
+    def test_consensus_beats_a_lone_top_score(self):
+        import numpy as np
+        from CompetitiveWordDecoder.mbr_rescoring import mbr_index
+        # candidate 0 scores best alone; 1 and 2 agree with each other (distance 0) and together outweigh it
+        scores = np.array([0.0, -0.3, -0.3])
+        distances = np.array([[0, 3, 3], [3, 0, 0], [3, 0, 0]], dtype=float)
+        self.assertEqual(mbr_index(scores, distances, 0.0), 0)
+        self.assertEqual(mbr_index(scores, distances, 1.0), 1)
+        self.assertEqual(mbr_index(np.array([0.0, -np.inf]), np.array([[0, 2], [2, 0]], dtype=float), 1.0), 0)
