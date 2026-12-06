@@ -1,0 +1,15 @@
+#!/usr/bin/env bash
+# Head C config plus Seamless Interaction (encoder-unseen video) as extra phone-head training data.
+# (a) plain concatenation, (b) Seamless at 50% of each batch. Decide on test-select PER.
+set -euo pipefail
+cd /home/elinzi/Coding/VALLRITE
+S=datasets/seamless-interaction/prepared
+for run in "concat 0.0" "half 0.5"; do
+  set -- $run; O=checkpoints/autoavsr-phone-C-seamless-$1-20261205
+  test -f $O/metrics.json && continue
+  timeout --signal=TERM --kill-after=120s 3000 tools/with-vpa-gpu .venv-vpa-gpu/bin/python -m VisualPhoneme.train_autoavsr_phone_head \
+    --output $O --extra-train $S/batch0000/features/train $S/batch0001/features/train --extra-fraction $2 \
+    --upsample 2 --dropout 0.1 --context-layers 4 --hidden 512 --input-dropout 0.3 --time-masks 2 --time-mask-width 10 \
+    --steps 20000 --eval-every 2000 --max-minutes 45 > $O.stdout 2>&1
+  grep "test-select greedy" $O/train.log | tail -10 | cut -c25-
+done

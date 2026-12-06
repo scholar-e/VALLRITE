@@ -188,6 +188,28 @@ class Split:
         return features.float(), lengths * upsample, targets, target_lengths
 
 
+def append_extra(train: Split, directories: list[Path], held_out: int) -> tuple[list[int], list[int]]:
+    """Append extra cached splits to ``train``; -> (trainable extra indices, held-out extra indices).
+
+    Held-out clips are whole speakers (clip id minus its final segment) taken from the end of the extra rows."""
+    start = len(train.rows)
+    for directory in directories:
+        extra = Split(directory, train.features.device)
+        offset = train.features.shape[0]
+        train.rows += [{**row, "offset": row["offset"] + offset} for row in extra.rows]
+        train.features = torch.cat([train.features, extra.features.to(train.features.dtype)])
+    indices = list(range(start, len(train.rows)))
+    speaker = lambda i: train.rows[i]["clip_id"].rsplit("/", 1)[0]
+    held, count = set(), 0
+    for i in reversed(indices):
+        if count >= held_out:
+            break
+        held.add(speaker(i))
+        count += 1  # the rest of a started speaker joins too, so slightly more than held_out
+    held_out_rows = [i for i in indices if speaker(i) in held]
+    return [i for i in indices if speaker(i) not in held], held_out_rows
+
+
 def build_head(config: dict, width: int) -> PhoneHead:
     """Rebuild a head from a saved trainer config (older configs lack newer keys)."""
     return PhoneHead(width, config["upsample"], config["dropout"], config.get("context_layers", 0),
@@ -304,6 +326,12 @@ def main() -> None:
                         help="CMUdict stress-marked vowels as separate classes (69 phones)")
     parser.add_argument("--phone-pieces", type=int, default=0,
                         help="learn N within-word phone-piece merges and train on those units")
+    parser.add_argument("--extra-train", type=Path, nargs="*", default=[],
+                        help="more cached-feature split dirs (index.jsonl + features.npy), e.g. encoder-unseen video")
+    parser.add_argument("--extra-fraction", type=float, default=0.0,
+                        help="share of each batch drawn from --extra-train (0: sample all rows uniformly)")
+    parser.add_argument("--extra-held-out", type=int, default=300,
+                        help="extra clips held out (whole speakers) for an extra-data PER")
     parser.add_argument("--learning-rate", type=float, default=1e-3)
     parser.add_argument("--weight-decay", type=float, default=0.01)
     parser.add_argument("--batch-size", type=int, default=64)
@@ -350,12 +378,17 @@ def main() -> None:
     if args.held_out_fold is not None:
         trainable = [i for i, row in enumerate(train.rows)
                      if source_fold(row["clip_id"], args.folds) != args.held_out_fold]
+    extra, extra_held_out = append_extra(train, args.extra_train, args.extra_held_out)
+    base = list(trainable)  # LRS3 rows, for --extra-fraction batches
+    trainable += extra
     eligible = [i for i, row in enumerate(validation.rows) if coverage[row["clip_id"]] >= 0.95]
-    config = {**{key: str(value) if isinstance(value, Path) else value
+    config = {**{key: str(value) if isinstance(value, Path) else
+                 [str(v) for v in value] if isinstance(value, list) else value
                  for key, value in vars(args).items()},
               "classes": len(phones) + 1,
               "feature_layers": train.features.shape[1] if train.features.ndim == 3 else 1,
-              "train_clips": len(trainable), "test_select_clips": len(selection),
+              "train_clips": len(trainable), "extra_train_clips": len(extra),
+              "extra_held_out_clips": len(extra_held_out), "test_select_clips": len(selection),
               "test_report_clips": len(report),
               "test_split": "official test manifest order: first half selects, second half reports",
               "validation_eligible_clips": len(eligible),
@@ -380,8 +413,13 @@ def main() -> None:
                                step - 1, args.steps)
                 step -= 1  # this step never ran
                 break
-            indices = [trainable[i] for i in
-                       generator.choice(len(trainable), args.batch_size, replace=False).tolist()]
+            if args.extra_fraction:
+                count = round(args.extra_fraction * args.batch_size)
+                indices = ([base[i] for i in generator.choice(len(base), args.batch_size - count, replace=False)]
+                           + [extra[i] for i in generator.choice(len(extra), count, replace=False)])
+            else:
+                indices = [trainable[i] for i in
+                           generator.choice(len(trainable), args.batch_size, replace=False).tolist()]
             features, lengths, targets, target_lengths = train.batch(indices, args.upsample)
             features = time_mask(features, lengths // args.upsample, args.time_masks,
                                  args.time_mask_width, generator)
@@ -396,12 +434,16 @@ def main() -> None:
                 selected = evaluate(head, test, selection, phones=phones)
                 record = {"step": step, "loss": loss.item(), "test_select": selected,
                           "seconds": time.monotonic() - started}
+                if extra_held_out:
+                    record["extra_held_out_greedy_per"] = evaluate(head, train, extra_held_out, phones=phones)["greedy_per"]
                 history.append(record)
-                LOGGER.info("step %d loss %.3f test-select greedy PER %.2f%% blank %.1f%%%s",
+                LOGGER.info("step %d loss %.3f test-select greedy PER %.2f%% blank %.1f%%%s%s",
                             step, loss.item(), 100 * selected["greedy_per"],
                             100 * selected["blank_rate"],
                             f" phone PER {100 * selected['phone_greedy_per']:.2f}%"
-                            if "phone_greedy_per" in selected else "")
+                            if "phone_greedy_per" in selected else "",
+                            f" extra held-out PER {100 * record['extra_held_out_greedy_per']:.2f}%"
+                            if extra_held_out else "")
                 if best is None or selected["greedy_per"] < best["test_select"]["greedy_per"]:
                     best = record
                     atomic_save({"head": head.state_dict(), "step": step, "config": config,

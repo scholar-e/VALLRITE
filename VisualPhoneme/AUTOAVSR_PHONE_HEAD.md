@@ -319,3 +319,24 @@ saw them; paired bootstrap over all clips. WER over the full test set: base 60-p
 Only decoder+sources is a clear gain. The wide grid and both multi-path sentences lean the right way but stay
 inside the noise even on the full set; the fitted weights also differ a lot between halves (wide `decoder` 7.5 vs
 3.0, multi-path B `multipath` 4.0 vs 8.0, an edge), so the rescoring is near what 660 fitting clips can support.
+
+## Is data the constraint? Seamless as phone-head training data, 2026-12-05
+
+Head C greedy PER by what has seen the clips: LRS3 train (encoder and head) 7.1%, LRS3 validation (encoder only)
+15.6%, LRS3 test-select (neither) 26.9%. About 11 points of the test PER come from the Auto-AVSR encoder having
+been trained on every other LRS3 clip, so only encoder-unseen video can add realistic training data.
+
+`train_autoavsr_phone_head.py --extra-train` adds cached-feature splits to the training rows (`--extra-fraction`:
+share of each batch; ~300 clips of whole extra speakers held out). Head C's configuration plus the two prepared
+Seamless Interaction batches (9.9k utterances, 6.3 h, automatic transcripts; `tools/run-head-seamless`):
+
+| Head | Seamless share of batches | Test-select greedy PER | Seamless held-out PER |
+|---|---|---|---|
+| head C (LRS3 only) | 0 | 26.90% | ~38% (batch PER, `SEAMLESS_DATA.md`) |
+| `autoavsr-phone-C-seamless-concat-20261205` | ~24% (all rows uniform) | 27.00% | 29.48% |
+| `autoavsr-phone-C-seamless-half-20261205` | 50% | 28.27% | 29.89% |
+
+Seamless clips get much easier for the head (38% to 29.5%) but LRS3 test does not move (27.00% vs 26.90%), and
+more Seamless per batch hurts it. Encoder-unseen data from another domain (conversation, different cameras) does
+not transfer to LRS3 at this size; the stopping rule (>= 0.5 pt test-select gain) was not met, so no word-level run.
+(The trainer also scores test-report at the end: beam PER 26.67% / 27.37% vs head C 26.43%; not used to decide.)
