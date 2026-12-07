@@ -382,3 +382,25 @@ scores and rescoring (`checkpoints/decoder-qwen9b-headC-pretrain-20261206-pipeli
 The phone gain carries through to words at about the same size (-0.4 to -0.5 WER, oracle -1.2 to -1.8) but stays
 just inside the noise. The attention decoders were trained on head C-era data; retraining them with the pretrain
 segments is the obvious next step, as is using more of the 274k segments (disk permitting).
+
+### 100k pretrain segments (`tools/run-pretrain-more`), 2026-12-07
+
+70k more segments (same seeded order, 69,984 cropped; features 9.4 GB) on top of the 30k. Head C's configuration
+on trainval + all 100k (`autoavsr-phone-C-pretrain100k-20261207`): test-select greedy PER **25.58%** (30k head
+26.10%, head C 26.90%), still falling at 20k steps; LRS3 validation 13.58%. `append_extra` now fills one
+preallocated device tensor (17.4 GB of fp16 features; `torch.cat` ran out of GPU memory).
+
+Its 20 paths (test-select beam PER 25.38%) through the same 9B pipeline:
+
+- Alone: test-report 32.16% WER, -1.50 vs head C's pipeline (95% CI -2.61 to -0.35).
+- Pooled, decoder+sources, cross-fitted over all 1,321 clips (`checkpoints/crossfit-pretrain100k-head-20261207`):
+
+| Pool | Cross-fitted WER | Oracle | vs pool | 95% CI | better / worse |
+|---|---|---|---|---|---|
+| head C + 2 attention decoders | 32.19% | 23.10% | | | |
+| swap: 100k head instead of head C | 31.12% | 21.57% | -1.07 | -1.72 to -0.43 | 238 / 179 |
+| add: 100k head as a 4th source | **31.03%** | 21.11% | -1.17 | -1.74 to -0.59 | 205 / 136 |
+
+The first significant gain since decoder+sources. More pretrain data keeps helping the head (30k: -0.8 PER;
+100k: -1.3), so the head's own overfitting on 30k trainval clips was a real limit even though the encoder has
+seen these clips. 174k more eligible segments remain.
