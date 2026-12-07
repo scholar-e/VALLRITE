@@ -1,0 +1,74 @@
+#!/usr/bin/env bash
+# All 274k eligible LRS3 pretrain segments: crop the 174k not yet used (same seeded order), cache features, train the
+# head on trainval + all of them, retrain both attention decoders on it, run all three through the 9B pipeline, then
+# cross-fit decoder+sources: current best six-source pool (old three + 100k three) vs the 100k three swapped for the
+# all-pretrain three vs all nine. Extra features stay memory-mapped (~40 GB in total). Resumable.
+set -euo pipefail
+cd /home/elinzi/Coding/VALLRITE
+QPY=.venv-qwen/bin/python PY=.venv-vpa-gpu/bin/python GPU="tools/with-vpa-gpu .venv-vpa-gpu/bin/python"
+M=datasets/lrs3/manifests/fan F=checkpoints/autoavsr-features-fan-20261206
+if ! test -f $M/pretrain3-segments.jsonl; then
+  $PY -m VisualPhoneme.lrs3_pretrain_crops segments --clips 1000000 --output $M/pretrain-segments-all.jsonl
+  cmp <(head -100000 $M/pretrain-segments-all.jsonl) $M/pretrain-segments-100k.jsonl
+  tail -n +100001 $M/pretrain-segments-all.jsonl > $M/pretrain3-segments.jsonl
+fi
+test -f $M/pretrain3.jsonl || timeout 86400 $GPU -m VisualPhoneme.lrs3_pretrain_crops crop \
+  --manifest $M/pretrain3-segments.jsonl --output $M/pretrain3.jsonl
+test -f $F/pretrain3/index.jsonl || timeout 14400 $GPU -m VisualPhoneme.cache_autoavsr_features \
+  --manifest pretrain3=$M/pretrain3.jsonl --output $F
+EXTRA="$F/pretrain $F/pretrain2 $F/pretrain3"
+H=checkpoints/autoavsr-phone-C-pretrainall-20261207
+test -f $H/metrics.json || timeout --signal=TERM --kill-after=120s 9000 $GPU -m VisualPhoneme.train_autoavsr_phone_head \
+  --output $H --extra-train $EXTRA --extra-held-out 0 \
+  --upsample 2 --dropout 0.1 --context-layers 4 --hidden 512 --input-dropout 0.3 --time-masks 2 --time-mask-width 10 \
+  --steps 30000 --eval-every 2000 --max-minutes 120 > $H.stdout 2>&1
+grep "test-select greedy" $H/train.log | tail -5 | cut -c25-
+HEAD=$H/best.pt
+chunks() {  # OUT_DIR: phone-hypotheses.jsonl (20 paths) -> chunk0-3.jsonl of 5, as the 9B pipeline reads them
+  $QPY - $1 <<'PY'
+import json, sys
+from pathlib import Path
+out = Path(sys.argv[1])
+rows = [json.loads(line) for line in (out / "phone-hypotheses.jsonl").open()]
+for k in range(4):
+    with (out / f"chunk{k}.jsonl").open("w") as handle:
+        for row in rows:
+            part = [dict(h, rank=i, source_rank=h["rank"]) for i, h in enumerate(row["phone_hypotheses"][5 * k:5 * k + 5], 1)]
+            handle.write(json.dumps(dict(row, phone_hypotheses=part)) + "\n")
+PY
+}
+pipeline() {  # SOURCE PIPELINE BASELINE_SELECTED
+  HEAD=$HEAD SOURCE=$1 PIPELINE=$2 tools/run-decoder-20paths checkpoints/decoder-qwen9b-headC-20261126 $3 --
+}
+S=checkpoints/posterior-headC-pretrainall-20261207/phones20
+for half in select report; do
+  rows=$([ $half = select ] && echo ":660" || echo "660:")
+  test -f $S/$half/phone-hypotheses.jsonl || $GPU -m VisualPhoneme.export_autoavsr_phone_nbest --head $HEAD \
+    --features checkpoints/autoavsr-features-20261102/test --rows "$rows" --top-n 20 --output $S/$half
+  chunks $S/$half
+done
+P=checkpoints/decoder-qwen9b-headC-pretrainall-20261207-pipeline
+pipeline $S $P checkpoints/decoder-qwen9b-headC-pretrain100k-20261207-pipeline/rescored/test-report-selected.jsonl
+for run in "phone-attention-pretrainall-20261207 20261130 phone-attention-pretrain100k-20261207" \
+           "phone-attention-pretrainall-seed2-20261207 20261131 phone-attention-pretrain100k-seed2-20261207"; do
+  set -- $run; O=checkpoints/$1
+  test -f $O/report/phone-hypotheses.jsonl || timeout --signal=TERM --kill-after=120s 10800 $GPU \
+    -m VisualPhoneme.train_phone_attention --output $O --head $HEAD --extra-train $EXTRA \
+    --seed $2 --steps 30000 --max-minutes 150 > $O.stdout 2>&1
+  test -f $O/report/phone-hypotheses.jsonl || { echo "$O: no export"; tail -5 $O.stdout; exit 1; }
+  grep "joint beam" $O/train.log | cut -c25-200
+  for half in select report; do chunks $O/$half; done
+  pipeline $O $O-pipeline9b checkpoints/$3-pipeline9b/rescored/test-report-selected.jsonl
+done
+P1=checkpoints/decoder-qwen9b-headC-pretrain100k-20261207-pipeline
+A1=checkpoints/phone-attention-pretrain100k-20261207-pipeline9b
+B1=checkpoints/phone-attention-pretrain100k-seed2-20261207-pipeline9b
+A=checkpoints/phone-attention-pretrainall-20261207-pipeline9b
+B=checkpoints/phone-attention-pretrainall-seed2-20261207-pipeline9b
+OUT=checkpoints/crossfit-pretrainall-20261207
+test -f $OUT/metrics.json || $QPY -m CompetitiveWordDecoder.crossfit_rescoring --head checkpoints/autoavsr-phone-C-pretrain100k-20261207/best.pt \
+  --lm9b checkpoints/phone-attention-union60/lm-scores.jsonl $P1/lm-scores.jsonl $A1/lm-scores.jsonl $B1/lm-scores.jsonl \
+         $P/lm-scores.jsonl $A/lm-scores.jsonl $B/lm-scores.jsonl \
+  --extra-base new-headC=$P1 new-attention1=$A1 new-attention2=$B1 \
+  --new-sources new-headC=$P new-attention1=$A new-attention2=$B --new-head $HEAD --output $OUT
+grep "cross-fitted\|vs pool" $OUT/crossfit.log | cut -c25-

@@ -176,13 +176,18 @@ class Split:
         self.rows = [json.loads(line) for line in
                      (directory / "index.jsonl").read_text().splitlines()][rows]
         self.features = torch.from_numpy(np.load(directory / "features.npy")).to(device)
+        self.extra = []  # memory-mapped extra splits (rows with "source"); too big to hold on the GPU
 
     def batch(self, indices: list[int], upsample: int):
         rows = [self.rows[index] for index in indices]
         lengths = torch.tensor([row["frames"] for row in rows])
         features = self.features.new_zeros(len(rows), int(lengths.max()), *self.features.shape[1:])
         for slot, row in enumerate(rows):
-            features[slot, :row["frames"]] = self.features[row["offset"]:row["offset"] + row["frames"]]
+            if "source" in row:
+                part = self.extra[row["source"]][row["offset"]:row["offset"] + row["frames"]]
+                features[slot, :row["frames"]] = torch.from_numpy(np.array(part)).to(features.device)
+            else:
+                features[slot, :row["frames"]] = self.features[row["offset"]:row["offset"] + row["frames"]]
         targets = torch.tensor([phone for row in rows for phone in row["phone_ids"]])
         target_lengths = torch.tensor([len(row["phone_ids"]) for row in rows])
         return features.float(), lengths * upsample, targets, target_lengths
@@ -193,20 +198,10 @@ def append_extra(train: Split, directories: list[Path], held_out: int) -> tuple[
 
     Held-out clips are whole speakers (clip id minus its final segment) taken from the end of the extra rows."""
     start = len(train.rows)
-    arrays = [np.load(directory / "features.npy", mmap_mode="r") for directory in directories]
-    # one preallocated device tensor filled in chunks: torch.cat would hold old + extra + result at once
-    merged = train.features.new_empty((train.features.shape[0] + sum(len(a) for a in arrays),
-                                       *train.features.shape[1:]))
-    offset = train.features.shape[0]
-    merged[:offset] = train.features
-    for directory, array in zip(directories, arrays):
-        train.rows += [{**json.loads(line), "offset": json.loads(line)["offset"] + offset}
+    for directory in directories:
+        train.extra.append(np.load(directory / "features.npy", mmap_mode="r"))
+        train.rows += [{**json.loads(line), "source": len(train.extra) - 1}
                        for line in (directory / "index.jsonl").read_text().splitlines()]
-        for i in range(0, len(array), 1 << 20):
-            chunk = torch.from_numpy(np.array(array[i:i + (1 << 20)]))
-            merged[offset + i:offset + i + len(chunk)] = chunk.to(merged.device, merged.dtype)
-        offset += len(array)
-    train.features = merged
     indices = list(range(start, len(train.rows)))
     speaker = lambda i: train.rows[i]["clip_id"].rsplit("/", 1)[0]
     held, count = set(), 0

@@ -44,6 +44,8 @@ def main() -> None:
     parser.add_argument("--new-sources", nargs="+", metavar="NAME=PIPELINE",
                         help="replacement 9B pipelines for pool sources (headC, attention1, attention2): compare the "
                              "pool with them swapped in and with them added")
+    parser.add_argument("--extra-base", nargs="*", default=[], metavar="NAME=PIPELINE",
+                        help="more 9B pipelines added to the base pool before the comparison")
     parser.add_argument("--new-head", type=Path, help="head whose posteriors give ctc for the new pools")
     parser.add_argument("--output", type=Path, required=True)
     args = parser.parse_args()
@@ -82,7 +84,7 @@ def main() -> None:
 def compare_pools(args, posteriors: dict, lm: dict) -> None:
     """decoder+sources, cross-fitted, for the 60-path pool vs the pool with the new sources swapped in or added."""
     new = rescoring.phone_posteriors(args.new_head, args.features)
-    old = dict(pooled.SOURCES)
+    old = dict(pooled.SOURCES) | {name: Path(path) for name, path in (item.split("=", 1) for item in args.extra_base)}
     replacements = {name: Path(path) for name, path in (item.split("=", 1) for item in args.new_sources)}
     assert set(replacements) <= set(old), replacements
     pools = {"pool": (old, posteriors), "swap": (old | replacements, new),
