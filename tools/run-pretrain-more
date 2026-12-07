@@ -1,0 +1,34 @@
+#!/usr/bin/env bash
+# 70k more LRS3 pretrain segments (100k total, same seeded order; the first 30k are the ones already used): crop with
+# FAN landmarks, cache features, train head C's configuration on trainval + all 100k. If test-select greedy PER beats
+# the 30k head (26.10%) by >= 0.5 points, run its 20 paths through the 9B pipeline and cross-fit it as head C's
+# replacement. Resumable.
+set -euo pipefail
+cd /home/elinzi/Coding/VALLRITE
+PY=.venv-vpa-gpu/bin/python GPU="tools/with-vpa-gpu .venv-vpa-gpu/bin/python"
+M=datasets/lrs3/manifests/fan F=checkpoints/autoavsr-features-fan-20261206
+if ! test -f $M/pretrain2-segments.jsonl; then
+  $PY -m VisualPhoneme.lrs3_pretrain_crops segments --clips 100000 --output $M/pretrain-segments-100k.jsonl
+  cmp <(head -30000 $M/pretrain-segments-100k.jsonl) $M/pretrain-segments.jsonl
+  tail -n +30001 $M/pretrain-segments-100k.jsonl > $M/pretrain2-segments.jsonl
+fi
+test -f $M/pretrain2.jsonl || timeout 43200 $GPU -m VisualPhoneme.lrs3_pretrain_crops crop \
+  --manifest $M/pretrain2-segments.jsonl --output $M/pretrain2.jsonl
+test -f $F/pretrain2/index.jsonl || timeout 7200 $GPU -m VisualPhoneme.cache_autoavsr_features \
+  --manifest pretrain2=$M/pretrain2.jsonl --output $F
+O=checkpoints/autoavsr-phone-C-pretrain100k-20261207
+# the attention chain's 9B decoding may hold most of the GPU; wait for room
+while [ "$(nvidia-smi --query-gpu=memory.free --format=csv,noheader,nounits)" -lt 12000 ]; do sleep 60; done
+test -f $O/metrics.json || timeout --signal=TERM --kill-after=120s 4200 $GPU -m VisualPhoneme.train_autoavsr_phone_head \
+  --output $O --extra-train $F/pretrain $F/pretrain2 --extra-held-out 0 \
+  --upsample 2 --dropout 0.1 --context-layers 4 --hidden 512 --input-dropout 0.3 --time-masks 2 --time-mask-width 10 \
+  --steps 20000 --eval-every 2000 --max-minutes 60 > $O.stdout 2>&1
+grep "test-select greedy" $O/train.log | tail -10 | cut -c25-
+PER=$(python3 -c "import json; print(json.load(open('$O/metrics.json'))['test_select']['greedy_per'])")
+python3 -c "import sys; sys.exit(0 if $PER <= 0.2560 else 1)" || { echo "test-select $PER: below the 0.5-point gate, stop"; exit 0; }
+# 20-path export + 9B pipeline + cross-fit, as for the 30k head
+sed -e "s|autoavsr-phone-C-pretrain-20261206|autoavsr-phone-C-pretrain100k-20261207|" \
+    -e "s|posterior-headC-pretrain-20261206|posterior-headC-pretrain100k-20261207|" \
+    -e "s|decoder-qwen9b-headC-pretrain-20261206|decoder-qwen9b-headC-pretrain100k-20261207|" \
+    -e "s|crossfit-pretrain-head-20261206|crossfit-pretrain100k-head-20261207|" tools/run-pretrain-head-20paths > $O/run-20paths.sh
+bash $O/run-20paths.sh

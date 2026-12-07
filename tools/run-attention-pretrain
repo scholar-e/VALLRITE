@@ -1,0 +1,27 @@
+#!/usr/bin/env bash
+# Retrain both phone attention decoders on the pretrain head (init) with the 30k LRS3 pretrain segments mixed in,
+# run each through the standard 9B pipeline (head C's adapter), then cross-fit decoder+sources over all 1,321 clips:
+# current 60-path pool vs all three sources swapped for the pretrain versions vs all six together. Resumable.
+set -euo pipefail
+cd /home/elinzi/Coding/VALLRITE
+HEAD=checkpoints/autoavsr-phone-C-pretrain-20261206/best.pt
+EXTRA=checkpoints/autoavsr-features-fan-20261206/pretrain
+for run in "phone-attention-pretrain-20261206 20261130 phone-attention-20261130" \
+           "phone-attention-pretrain-seed2-20261206 20261131 phone-attention-seed2-20261130"; do
+  set -- $run; O=checkpoints/$1
+  test -f $O/report/chunk3.jsonl || timeout --signal=TERM --kill-after=120s 6000 tools/with-vpa-gpu \
+    .venv-vpa-gpu/bin/python -m VisualPhoneme.train_phone_attention --output $O --head $HEAD --extra-train $EXTRA \
+    --seed $2 --max-minutes 90 > $O.stdout 2>&1
+  test -f $O/report/chunk3.jsonl || { echo "$O: no export"; tail -5 $O.stdout; exit 1; }
+  grep "joint beam" $O/train.log | cut -c25-200
+  HEAD=$HEAD SOURCE=$O PIPELINE=$O-pipeline9b tools/run-decoder-20paths checkpoints/decoder-qwen9b-headC-20261126 \
+    checkpoints/$3-pipeline9b/rescored/test-report-selected.jsonl --
+done
+P=checkpoints/decoder-qwen9b-headC-pretrain-20261206-pipeline
+A=checkpoints/phone-attention-pretrain-20261206-pipeline9b
+B=checkpoints/phone-attention-pretrain-seed2-20261206-pipeline9b
+OUT=checkpoints/crossfit-pretrain-all-20261207
+test -f $OUT/metrics.json || .venv-qwen/bin/python -m CompetitiveWordDecoder.crossfit_rescoring \
+  --lm9b checkpoints/phone-attention-union60/lm-scores.jsonl $P/lm-scores.jsonl $A/lm-scores.jsonl $B/lm-scores.jsonl \
+  --new-sources headC=$P attention1=$A attention2=$B --new-head $HEAD --output $OUT
+grep "cross-fitted\|vs pool" $OUT/crossfit.log | cut -c25-

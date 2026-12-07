@@ -24,7 +24,8 @@ from VisualPhoneme.data import PHONEMES
 from VisualPhoneme.evaluate_autoavsr_ctc import edit_counts
 from VisualPhoneme.atomic_io import atomic_save, atomic_write_text
 from VisualPhoneme.thermal import ThermalGuard
-from VisualPhoneme.train_autoavsr_phone_head import CLASSES, PhoneHead, Split, build_head, greedy_phones, time_mask
+from VisualPhoneme.train_autoavsr_phone_head import (CLASSES, PhoneHead, Split, append_extra, build_head, greedy_phones,
+                                                     time_mask)
 
 LOGGER = logging.getLogger(__name__)
 EOS = CLASSES  # start and end of a phone sequence; 0 (the CTC blank) pads decoder inputs
@@ -212,6 +213,8 @@ def main() -> None:
     parser.add_argument("--top-n", type=int, default=20)
     parser.add_argument("--pre-beam", type=int, default=10, help="attention-ranked phones CTC-scored per prefix")
     parser.add_argument("--decode-ctc-weight", type=float, default=0.3)
+    parser.add_argument("--extra-train", type=Path, nargs="*", default=[],
+                        help="extra cached-feature splits mixed uniformly into training (e.g. LRS3 pretrain)")
     parser.add_argument("--resume", type=Path, help="start from this best.pt (fresh optimizer and schedule)")
     parser.add_argument("--patience", type=int, default=0, help="stop after N evaluations without improvement (0: off)")
     parser.add_argument("--export-only", action="store_true", help="skip training; export from OUTPUT/best.pt")
@@ -240,12 +243,14 @@ def main() -> None:
     model = PhoneAttention(head, args.decoder_layers, head_config["dropout"]).to(device)
     if args.resume:
         model.load_state_dict(torch.load(args.resume, map_location="cpu", weights_only=True)["model"])
-    config = {**{k: str(v) if isinstance(v, Path) else v for k, v in vars(args).items()}, "head_config": head_config}
+    config = {**{k: str(v) if isinstance(v, Path) else [str(p) for p in v] if k == "extra_train" else v
+                 for k, v in vars(args).items()}, "head_config": head_config}
     LOGGER.info("Config: %s", config)
 
     if not args.export_only:
         atomic_write_text(args.output / "config.json", json.dumps(config, indent=2) + "\n")
         train = Split(args.features / "train", device)
+        LOGGER.info("extra training clips: %d", len(append_extra(train, args.extra_train, 0)[0]))
         optimizer = torch.optim.AdamW(model.parameters(), lr=args.learning_rate, weight_decay=args.weight_decay)
         warmup = max(1, args.steps // 20)
         scheduler = torch.optim.lr_scheduler.LambdaLR(optimizer, lambda step: min(

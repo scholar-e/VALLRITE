@@ -29,5 +29,5 @@ HEAD=$HEAD SOURCE=$SRC PIPELINE=$P tools/run-decoder-20paths checkpoints/decoder
   checkpoints/decoder-qwen9b-headC-20261126-pipeline/rescored/test-report-selected.jsonl --
 test -f checkpoints/crossfit-pretrain-head-20261206/metrics.json || $PY -m CompetitiveWordDecoder.crossfit_rescoring \
   --lm9b checkpoints/phone-attention-union60/lm-scores.jsonl $P/lm-scores.jsonl \
-  --pretrain-pipeline $P --pretrain-head $HEAD --output checkpoints/crossfit-pretrain-head-20261206
+  --new-sources headC=$P --new-head $HEAD --output checkpoints/crossfit-pretrain-head-20261206
 grep "cross-fitted\|vs pool" checkpoints/crossfit-pretrain-head-20261206/crossfit.log | cut -c25-
