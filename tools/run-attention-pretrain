@@ -9,10 +9,23 @@ EXTRA="checkpoints/autoavsr-features-fan-20261206/pretrain checkpoints/autoavsr-
 for run in "phone-attention-pretrain100k-20261207 20261130 phone-attention-20261130" \
            "phone-attention-pretrain100k-seed2-20261207 20261131 phone-attention-seed2-20261130"; do
   set -- $run; O=checkpoints/$1
-  test -f $O/report/chunk3.jsonl || timeout --signal=TERM --kill-after=120s 9000 tools/with-vpa-gpu \
+  test -f $O/report/phone-hypotheses.jsonl || timeout --signal=TERM --kill-after=120s 9000 tools/with-vpa-gpu \
     .venv-vpa-gpu/bin/python -m VisualPhoneme.train_phone_attention --output $O --head $HEAD --extra-train $EXTRA \
     --seed $2 --max-minutes 120 > $O.stdout 2>&1
-  test -f $O/report/chunk3.jsonl || { echo "$O: no export"; tail -5 $O.stdout; exit 1; }
+  test -f $O/report/phone-hypotheses.jsonl || { echo "$O: no export"; tail -5 $O.stdout; exit 1; }
+  for half in select report; do  # 20 paths -> 4 chunks of 5, as the 9B pipeline reads them
+    .venv-qwen/bin/python - $O/$half <<'PY'
+import json, sys
+from pathlib import Path
+out = Path(sys.argv[1])
+rows = [json.loads(line) for line in (out / "phone-hypotheses.jsonl").open()]
+for k in range(4):
+    with (out / f"chunk{k}.jsonl").open("w") as handle:
+        for row in rows:
+            part = [dict(h, rank=i, source_rank=h["rank"]) for i, h in enumerate(row["phone_hypotheses"][5 * k:5 * k + 5], 1)]
+            handle.write(json.dumps(dict(row, phone_hypotheses=part)) + "\n")
+PY
+  done
   grep "joint beam" $O/train.log | cut -c25-200
   HEAD=$HEAD SOURCE=$O PIPELINE=$O-pipeline9b tools/run-decoder-20paths checkpoints/decoder-qwen9b-headC-20261126 \
     checkpoints/$3-pipeline9b/rescored/test-report-selected.jsonl --

@@ -404,3 +404,25 @@ Its 20 paths (test-select beam PER 25.38%) through the same 9B pipeline:
 The first significant gain since decoder+sources. More pretrain data keeps helping the head (30k: -0.8 PER;
 100k: -1.3), so the head's own overfitting on 30k trainval clips was a real limit even though the encoder has
 seen these clips. 174k more eligible segments remain.
+
+### Attention decoders on the 100k head (`tools/run-attention-pretrain`), 2026-12-07
+
+Both phone attention decoders retrained (`train_phone_attention.py --extra-train`, initialised from the 100k head,
+trainval + all 100k pretrain segments; seeds as before), each through the same 9B pipeline:
+
+| Decoder | Test-select beam PER (old) | Alone, test-report WER | vs old decoder's pipeline (95% CI) |
+|---|---|---|---|
+| `phone-attention-pretrain100k-20261207` | 24.94% (26.04%) | 30.88% | -2.88 (-4.01 to -1.73) |
+| `phone-attention-pretrain100k-seed2-20261207` | 24.29% | 31.15% | -2.84 (-4.01 to -1.66) |
+
+Pooled, decoder+sources, cross-fitted over all 1,321 clips (`checkpoints/crossfit-pretrain100k-all-20261207`):
+
+| Pool | Cross-fitted WER | Oracle | vs pool | 95% CI | better / worse |
+|---|---|---|---|---|---|
+| head C + 2 attention decoders | 32.18% | 23.10% | | | |
+| swap: all three sources from the 100k head | 30.97% | 20.06% | -1.21 | -1.94 to -0.48 | 301 / 244 |
+| add: old three + new three (120 paths) | **30.57%** | 18.64% | -1.61 | -2.30 to -0.92 | 269 / 180 |
+
+New best: 30.57%. The swapped pool barely beats the 100k head added alone (31.03%) even though each new attention
+decoder alone is ~1 point better than any old pool, so the rescorer (weights fitted on 660 clips; `decoder` hits
+the grid edge at 5.0) is again the bottleneck: the oracle fell 4.5 points, WER 1.6.
