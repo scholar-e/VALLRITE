@@ -1,0 +1,33 @@
+#!/usr/bin/env bash
+# Step 2 for the head trained with LRS3 pretrain: export its 20 phone paths per test clip (4 chunks x 5), run the
+# standard 9B pipeline on them (head C's adapter), then cross-fit decoder+sources over all 1,321 clips with the new
+# head swapped in for head C or added as a fourth source, vs the current 60-path pool. Resumable.
+set -euo pipefail
+cd /home/elinzi/Coding/VALLRITE
+PY=.venv-qwen/bin/python
+HEAD=checkpoints/autoavsr-phone-C-pretrain-20261206/best.pt
+SRC=checkpoints/posterior-headC-pretrain-20261206/phones20
+P=checkpoints/decoder-qwen9b-headC-pretrain-20261206-pipeline
+for half in select report; do
+  rows=$([ $half = select ] && echo ":660" || echo "660:")
+  test -f $SRC/$half/chunk3.jsonl && continue
+  tools/with-vpa-gpu .venv-vpa-gpu/bin/python -m VisualPhoneme.export_autoavsr_phone_nbest --head $HEAD \
+    --features checkpoints/autoavsr-features-20261102/test --rows "$rows" --top-n 20 --output $SRC/$half
+  $PY - $SRC/$half <<'PY'
+import json, sys
+from pathlib import Path
+out = Path(sys.argv[1])
+rows = [json.loads(line) for line in (out / "phone-hypotheses.jsonl").open()]
+for k in range(4):
+    with (out / f"chunk{k}.jsonl").open("w") as handle:
+        for row in rows:
+            part = [dict(h, rank=i, source_rank=h["rank"]) for i, h in enumerate(row["phone_hypotheses"][5 * k:5 * k + 5], 1)]
+            handle.write(json.dumps(dict(row, phone_hypotheses=part)) + "\n")
+PY
+done
+HEAD=$HEAD SOURCE=$SRC PIPELINE=$P tools/run-decoder-20paths checkpoints/decoder-qwen9b-headC-20261126 \
+  checkpoints/decoder-qwen9b-headC-20261126-pipeline/rescored/test-report-selected.jsonl --
+test -f checkpoints/crossfit-pretrain-head-20261206/metrics.json || $PY -m CompetitiveWordDecoder.crossfit_rescoring \
+  --lm9b checkpoints/phone-attention-union60/lm-scores.jsonl $P/lm-scores.jsonl \
+  --pretrain-pipeline $P --pretrain-head $HEAD --output checkpoints/crossfit-pretrain-head-20261206
+grep "cross-fitted\|vs pool" checkpoints/crossfit-pretrain-head-20261206/crossfit.log | cut -c25-

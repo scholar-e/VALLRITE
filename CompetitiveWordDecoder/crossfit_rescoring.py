@@ -41,6 +41,9 @@ def main() -> None:
         Path("checkpoints/phone-attention-union60/lm-scores.jsonl"),
         Path("checkpoints/decoder-qwen9b-multipath-20261204-eval/lm-new.jsonl"),
         Path("checkpoints/decoder-qwen9b-multipath-real-20261204-eval/lm-new.jsonl")])
+    parser.add_argument("--pretrain-pipeline", type=Path,
+                        help="9B pipeline of another head C: compare swapping it for head C / adding it to the pool")
+    parser.add_argument("--pretrain-head", type=Path, help="that head's best.pt (its posteriors give ctc)")
     parser.add_argument("--output", type=Path, required=True)
     args = parser.parse_args()
     args.output.mkdir(parents=True, exist_ok=True)
@@ -48,6 +51,9 @@ def main() -> None:
                         handlers=[logging.FileHandler(args.output / "crossfit.log"), logging.StreamHandler()], force=True)
     posteriors = rescoring.phone_posteriors(args.head, args.features)
     lm = pooled.read_lm(args.lm9b)
+    if args.pretrain_pipeline:
+        compare_pools(args, posteriors, lm)
+        return
     rescoring.COLUMNS["multipath"] = "multipath"
     rescoring.GRID["multipath"] = (0.0, 0.5, 1.0, 2.0, 4.0, 8.0)
     narrow = dict(rescoring.GRID)
@@ -69,6 +75,31 @@ def main() -> None:
                      ("multipath_B", "decoder+sources"), ("decoder+sources wide", "decoder+sources")):
         result[f"{new} vs {old}"] = pooled.compare(clips, picks[new], picks[old])
         LOGGER.info("%s vs %s: %s", new, old, result[f"{new} vs {old}"])
+    (args.output / "metrics.json").write_text(json.dumps(result, indent=2) + "\n")
+
+
+def compare_pools(args, posteriors: dict, lm: dict) -> None:
+    """decoder+sources, cross-fitted, for the 60-path pool vs the pool with the new head swapped in or added."""
+    new = rescoring.phone_posteriors(args.pretrain_head, args.features)
+    old_sources = dict(pooled.SOURCES)
+    pools = {"pool": (old_sources, posteriors),
+             "swap": ({"headC": args.pretrain_pipeline} | {k: v for k, v in old_sources.items() if k != "headC"}, new),
+             "add": (old_sources | {"pretrain": args.pretrain_pipeline}, new)}
+    picks, result = {}, {}
+    for name, (sources, post) in pools.items():
+        pooled.SOURCES.clear()
+        pooled.SOURCES.update(sources)
+        halves = {half: pooled.load_half(half, post, lm) for half in ("select", "report")}
+        clips, picks[name], weights = crossfit(halves, pooled.VARIANTS["decoder+sources"])
+        words = sum(len(c["reference"]) for c in clips)
+        result[name] = {"wer": sum(edit_distance(c["reference"], p) for c, p in zip(clips, picks[name])) / words,
+                        "oracle": sum(min(g["errors"] for g in c["groups"]) for c in clips) / words,
+                        "weights": weights}
+        LOGGER.info("%s: cross-fitted WER %.2f%% oracle %.2f%% %s", name, 100 * result[name]["wer"],
+                    100 * result[name]["oracle"], weights)
+    for name in ("swap", "add"):
+        result[f"{name} vs pool"] = pooled.compare(clips, picks[name], picks["pool"])
+        LOGGER.info("%s vs pool: %s", name, result[f"{name} vs pool"])
     (args.output / "metrics.json").write_text(json.dumps(result, indent=2) + "\n")
 
 

@@ -361,4 +361,24 @@ with `--extra-train` (rows mixed uniformly, so ~half of each batch is pretrain).
 -0.80 points on test-select, above the 0.5 stopping rule, and still falling at the last step (20k steps; head C
 peaked at 18k). The encoder has seen pretrain too, so this is the head's own overfitting being reduced, not the
 encoder gap. (Trainer's end-of-run test-report: beam 25.60% vs 26.43%, oracle@5 22.81% vs 24.03%; not used to
-decide.) Next per plan: 20-path export and the 9B pipeline, cross-fitted against 32.18%.
+decide.) Training for 40k steps instead (`autoavsr-phone-C-pretrain-40k-20261206`) plateaus from 22k at
+26.1-26.4% (best 26.12% at 34k), so the 20k head is the one carried to words.
+
+### Carried to words (`tools/run-pretrain-head-20paths`)
+
+The pretrain head's 20 paths (test-select beam PER 25.92% vs 26.72%) through head C's 9B LoRA decoder, 9B LM
+scores and rescoring (`checkpoints/decoder-qwen9b-headC-pretrain-20261206-pipeline`):
+
+- Alone, fitted on test-select: test-report 33.24% WER, -0.41 vs head C's pipeline (95% CI -1.48 to +0.66).
+- Pooled, decoder+sources, cross-fitted over all 1,321 clips (`crossfit_rescoring.py --pretrain-pipeline`,
+  `checkpoints/crossfit-pretrain-head-20261206`):
+
+| Pool | Cross-fitted WER | Oracle | vs pool | 95% CI | better / worse |
+|---|---|---|---|---|---|
+| head C + 2 attention decoders (60 paths) | 32.19% | 23.10% | | | |
+| swap: pretrain head instead of head C | 31.77% | 21.86% | -0.43 | -1.02 to +0.17 | 206 / 182 |
+| add: pretrain head as a 4th source (80 paths) | 31.73% | 21.32% | -0.46 | -1.02 to +0.13 | 207 / 169 |
+
+The phone gain carries through to words at about the same size (-0.4 to -0.5 WER, oracle -1.2 to -1.8) but stays
+just inside the noise. The attention decoders were trained on head C-era data; retraining them with the pretrain
+segments is the obvious next step, as is using more of the 274k segments (disk permitting).

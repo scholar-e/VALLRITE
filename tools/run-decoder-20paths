@@ -9,7 +9,8 @@ cd /home/elinzi/Coding/VALLRITE
 A=$1 BASELINE=$2; shift 3
 PY=.venv-qwen/bin/python
 P=${PIPELINE:-$A-pipeline}
-SRC=${SOURCE:-checkpoints/posterior-headC-20261106/phones20}  # dir with {select,report}/chunk0-3.jsonl + phone-hypotheses.jsonl
+SRC=${SOURCE:-checkpoints/posterior-headC-20261106/phones20}
+HEAD=${HEAD:-checkpoints/autoavsr-phone-C-masked-20261106/best.pt}  # head whose posteriors give the ctc feature  # dir with {select,report}/chunk0-3.jsonl + phone-hypotheses.jsonl
 
 if ! test -f "$A/adapter/adapter_model.safetensors"; then
   timeout --signal=TERM --kill-after=300s 15000 tools/with-vpa-gpu $PY -m CompetitiveWordDecoder.train_vallr_clean \
@@ -35,7 +36,7 @@ REP=$(echo $P/phones20/report/decode{0,1,2,3}/ranked/scores.jsonl)
 test -f "$P/lm-scores.jsonl" || timeout --signal=TERM --kill-after=30s 1800 tools/with-vpa-gpu $PY \
   -m CompetitiveWordDecoder.lm_sentence_scores --scores $SEL $REP --output "$P/lm-scores.jsonl" > "$P/lm-scores.log" 2>&1
 test -f "$P/rescored/metrics.json" || timeout 3600 $PY -m CompetitiveWordDecoder.posterior_rescoring \
-  --head checkpoints/autoavsr-phone-C-masked-20261106/best.pt --features checkpoints/autoavsr-features-20261102/test \
+  --head $HEAD --features checkpoints/autoavsr-features-20261102/test \
   --select-scores $SEL --select-hypotheses $SRC/select/phone-hypotheses.jsonl \
   --report-scores $REP --report-hypotheses $SRC/report/phone-hypotheses.jsonl \
   --lm-scores "$P/lm-scores.jsonl" --output "$P/rescored" > "$P/rescore.stdout" 2>&1
