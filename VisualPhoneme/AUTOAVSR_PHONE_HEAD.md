@@ -340,3 +340,25 @@ Seamless clips get much easier for the head (38% to 29.5%) but LRS3 test does no
 more Seamless per batch hurts it. Encoder-unseen data from another domain (conversation, different cameras) does
 not transfer to LRS3 at this size; the stopping rule (>= 0.5 pt test-select gain) was not met, so no word-level run.
 (The trainer also scores test-report at the end: beam PER 26.67% / 27.37% vs head C 26.43%; not used to decide.)
+
+## LRS3 pretrain as extra phone-head data (FAN landmarks), 2026-12-06
+
+LRS3 pretrain has no supplied mouth landmarks, so `fan_landmarks.py` runs face-alignment's S3FD detector (every
+25th frame, boxes interpolated) and 2DFAN4 68-point landmarks; `lrs3_pretrain_crops.py` then reuses
+`autoavsr_crops.crop_mouths`. Drop-in check on LRS3 validation (1,199 clips, head C): supplied landmarks 15.61%
+greedy PER, FAN landmarks 15.87%, so the crops are interchangeable.
+
+`lrs3_pretrain_crops.py segments` cuts pretrain transcripts at pauses > 0.5 s and at 6 s, keeping segments of 3+
+words all in CMUdict (274,035 segments, 265.7 h; no test ids). `tools/run-pretrain-head` crops a seeded 30k of
+them (29,998 cached, 2.61M frames, ~29 h; a few skipped for off-centre mouths) and trains head C's configuration
+with `--extra-train` (rows mixed uniformly, so ~half of each batch is pretrain).
+
+| Head | Test-select greedy PER | LRS3 validation greedy PER |
+|---|---|---|
+| head C (LRS3 trainval) | 26.90% | 14.99% |
+| `autoavsr-phone-C-pretrain-20261206` (+30k pretrain) | 26.10% | 14.12% |
+
+-0.80 points on test-select, above the 0.5 stopping rule, and still falling at the last step (20k steps; head C
+peaked at 18k). The encoder has seen pretrain too, so this is the head's own overfitting being reduced, not the
+encoder gap. (Trainer's end-of-run test-report: beam 25.60% vs 26.43%, oracle@5 22.81% vs 24.03%; not used to
+decide.) Next per plan: 20-path export and the 9B pipeline, cross-fitted against 32.18%.

@@ -1,0 +1,41 @@
+#!/usr/bin/env bash
+# Step 1b: LRS3 pretrain as extra phone-head data, with FAN landmarks (pretrain ships without landmarks).
+# 1. Drop-in check: FAN crops for LRS3 validation -> features -> head C greedy PER, against 15.63% with supplied
+#    landmarks; stop if worse than 16.5%.  2. 30k pretrain segments -> FAN crops -> features.  3. Head C config with
+#    the pretrain features added (--extra-train). Resumable.
+set -euo pipefail
+cd /home/elinzi/Coding/VALLRITE
+PY=.venv-vpa-gpu/bin/python; GPU="tools/with-vpa-gpu $PY"; M=datasets/lrs3/manifests/fan; F=checkpoints/autoavsr-features-fan-20261206
+mkdir -p $M
+test -f $M/validation.jsonl || timeout 7200 $GPU -m VisualPhoneme.lrs3_pretrain_crops crop \
+  --manifest datasets/lrs3/manifests/validation.jsonl --output $M/validation.jsonl
+test -f $F/validation/index.jsonl || timeout 1800 $GPU -m VisualPhoneme.cache_autoavsr_features \
+  --manifest validation=$M/validation.jsonl --output $F
+timeout 900 $GPU - <<'EOF'
+import json, sys, torch
+from pathlib import Path
+from VisualPhoneme.train_autoavsr_phone_head import Split, build_head, evaluate
+c = torch.load("checkpoints/autoavsr-phone-C-masked-20261106/best.pt", map_location="cpu", weights_only=True)
+fan = Split(Path("checkpoints/autoavsr-features-fan-20261206/validation"), torch.device("cuda"))
+supplied = Split(Path("checkpoints/autoavsr-features-20261102/validation"), torch.device("cuda"))
+head = build_head(c["config"], fan.features.shape[-1]).cuda(); head.load_state_dict(c["head"])
+ids = {r["clip_id"] for r in fan.rows}
+both = [i for i, r in enumerate(supplied.rows) if r["clip_id"] in ids]
+order = {r["clip_id"]: i for i, r in enumerate(fan.rows)}
+result = {"clips": len(both), "supplied_landmarks_per": evaluate(head, supplied, both)["greedy_per"],
+          "fan_landmarks_per": evaluate(head, fan, [order[supplied.rows[i]["clip_id"]] for i in both])["greedy_per"]}
+print(json.dumps(result))
+Path("checkpoints/autoavsr-features-fan-20261206/dropin.json").write_text(json.dumps(result, indent=2) + "\n")
+sys.exit(0 if result["fan_landmarks_per"] < 0.165 else 3)
+EOF
+test -f $M/pretrain-segments.jsonl || $PY -m VisualPhoneme.lrs3_pretrain_crops segments --clips 30000 --output $M/pretrain-segments.jsonl
+test -f $M/pretrain.jsonl || timeout 43200 $GPU -m VisualPhoneme.lrs3_pretrain_crops crop \
+  --manifest $M/pretrain-segments.jsonl --output $M/pretrain.jsonl
+test -f $F/pretrain/index.jsonl || timeout 3600 $GPU -m VisualPhoneme.cache_autoavsr_features \
+  --manifest pretrain=$M/pretrain.jsonl --output $F
+O=checkpoints/autoavsr-phone-C-pretrain-20261206
+test -f $O/metrics.json || timeout --signal=TERM --kill-after=120s 4200 $GPU -m VisualPhoneme.train_autoavsr_phone_head \
+  --output $O --extra-train $F/pretrain --extra-held-out 0 \
+  --upsample 2 --dropout 0.1 --context-layers 4 --hidden 512 --input-dropout 0.3 --time-masks 2 --time-mask-width 10 \
+  --steps 20000 --eval-every 2000 --max-minutes 60 > $O.stdout 2>&1
+grep "test-select greedy" $O/train.log | tail -10 | cut -c25-
