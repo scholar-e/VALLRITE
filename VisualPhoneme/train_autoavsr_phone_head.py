@@ -193,11 +193,20 @@ def append_extra(train: Split, directories: list[Path], held_out: int) -> tuple[
 
     Held-out clips are whole speakers (clip id minus its final segment) taken from the end of the extra rows."""
     start = len(train.rows)
-    for directory in directories:
-        extra = Split(directory, train.features.device)
-        offset = train.features.shape[0]
-        train.rows += [{**row, "offset": row["offset"] + offset} for row in extra.rows]
-        train.features = torch.cat([train.features, extra.features.to(train.features.dtype)])
+    arrays = [np.load(directory / "features.npy", mmap_mode="r") for directory in directories]
+    # one preallocated device tensor filled in chunks: torch.cat would hold old + extra + result at once
+    merged = train.features.new_empty((train.features.shape[0] + sum(len(a) for a in arrays),
+                                       *train.features.shape[1:]))
+    offset = train.features.shape[0]
+    merged[:offset] = train.features
+    for directory, array in zip(directories, arrays):
+        train.rows += [{**json.loads(line), "offset": json.loads(line)["offset"] + offset}
+                       for line in (directory / "index.jsonl").read_text().splitlines()]
+        for i in range(0, len(array), 1 << 20):
+            chunk = torch.from_numpy(np.array(array[i:i + (1 << 20)]))
+            merged[offset + i:offset + i + len(chunk)] = chunk.to(merged.device, merged.dtype)
+        offset += len(array)
+    train.features = merged
     indices = list(range(start, len(train.rows)))
     speaker = lambda i: train.rows[i]["clip_id"].rsplit("/", 1)[0]
     held, count = set(), 0
