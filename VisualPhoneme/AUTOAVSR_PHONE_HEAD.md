@@ -426,3 +426,27 @@ Pooled, decoder+sources, cross-fitted over all 1,321 clips (`checkpoints/crossfi
 New best: 30.57%. The swapped pool barely beats the 100k head added alone (31.03%) even though each new attention
 decoder alone is ~1 point better than any old pool, so the rescorer (weights fitted on 660 clips; `decoder` hits
 the grid edge at 5.0) is again the bottleneck: the oracle fell 4.5 points, WER 1.6.
+
+### All 274k pretrain segments (`tools/run-pretrain-all`), 2026-12-08
+
+The remaining 174k eligible segments (173,993 cropped, 42 failed; features 22 GB, memory-mapped during training)
+on top of the 100k; head and both attention decoders retrained on trainval + all 274k, 30k steps instead of 20k.
+
+| Source | Test-select PER (100k version) | Alone, test-report WER | vs 100k version (95% CI) |
+|---|---|---|---|
+| head (`autoavsr-phone-C-pretrainall-20261207`) | 25.71% greedy (25.58%) | 31.50% | -0.66 (-1.66 to +0.37) |
+| attention 1 | 24.25% beam (24.94%) | 30.08% | -0.80 (-1.68 to +0.06) |
+| attention 2 | 24.36% beam (24.29%) | 30.33% | -0.82 (-1.77 to +0.10) |
+
+Pooled, decoder+sources, cross-fitted over all 1,321 clips (`checkpoints/crossfit-pretrainall-20261207`):
+
+| Pool | Cross-fitted WER | Oracle | vs pool | 95% CI | better / worse |
+|---|---|---|---|---|---|
+| old three + 100k three (previous best) | 30.59% | 18.64% | | | |
+| swap: old three + all-274k three | **30.11%** | 18.21% | -0.48 | -1.02 to +0.07 | 165 / 137 |
+| add: all nine | 30.15% | 17.24% | -0.44 | -0.95 to +0.07 | 145 / 124 |
+
+(The previous best reads 30.59% here vs 30.57% before: the LM-score union now includes the new sentences.)
+Diminishing returns: 2.7x the pretrain data moves every source about -0.7 to -0.8 WER on its own but only -0.5 in
+the pool, inside the noise. Pretrain data is now used up; the pool's oracle (17-18%) vs WER (30%) gap says the
+rescorer, fitted on 660 clips, is the limit.
