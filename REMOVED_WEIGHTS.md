@@ -74,3 +74,19 @@ adapter `decoder-qwen9b-headC-20261126`, and all `*pipeline*` / `posterior-headC
 | `vallr-noise-smoke-20261010` | 1.7 | `adapter/adapter_model.safetensors` | `manifest.json`, `train.log`, `training-metrics.json` | - |
 | `vallr-noise75-20261010` | 1.7 | `adapter/adapter_model.safetensors` | `manifest.json`, `train.log`, `training-metrics.json` | `CompetitiveWordDecoder/SYNTHETIC_NOISE.md` |
 | `visual-audio-distillation-pilot-20261002` | 0.2 | `distilled-resume.pt`, `control-resume.pt` | `manifest.json`, `train.log` | `VisualPhoneme/AUDIO_DISTILLATION.md` |
+
+## Removed derived data, 2026-12-07
+
+Deleted because they can be rebuilt from data still on disk or from a public download; the cached features that
+training actually reads are kept.
+
+| Removed | Size | Rebuild from |
+|---|---|---|
+| `datasets/lrs3/fan-crops/raw/pretrain` (274k pretrain mouth crops) | ~205 GB | `datasets/lrs3/raw/pretrain` + `VisualPhoneme/lrs3_pretrain_crops.py crop` with the `manifests/fan/pretrain*-segments.jsonl` manifests (~15 h GPU). Features kept: `checkpoints/autoavsr-features-fan-20261206/pretrain{,2,3}` |
+| `datasets/lrs3/frame-cache` (old VisualPhoneme mouth-frame cache) | 22 GB | `datasets/lrs3/raw` via `VisualPhoneme/train.py` data loading |
+| `datasets/lrs3/autoavsr-crops` (trainval/test Auto-AVSR crops) | 24 GB | `datasets/lrs3/raw` + `LRS3_landmarks` via `autoavsr_crops`; features kept: `checkpoints/autoavsr-features-20261102` |
+| `datasets/seamless-interaction/naturalistic` (raw Seamless videos, batches 0000-0001) | 77 GB | `hf download` per `VisualPhoneme/SEAMLESS_DATA.md`; prepared crops, features and manifests kept in `prepared/` |
+| `datasets/grid-pilot/extracted`, `datasets/grid-pilot/frame-cache` | 15 GB | `datasets/grid-pilot/archives` (kept) |
+
+Kept as the only copies of original data: `datasets/lrs3/raw` (LRS3 is no longer officially downloadable),
+`datasets/lrs3/downloads` (`trainval.tar.gz`, `LRS3_landmarks.zip`), `datasets/grid-pilot/archives`.
