@@ -47,6 +47,10 @@ def main() -> None:
     parser.add_argument("--extra-base", nargs="*", default=[], metavar="NAME=PIPELINE",
                         help="more 9B pipelines added to the base pool before the comparison")
     parser.add_argument("--new-head", type=Path, help="head whose posteriors give ctc for the new pools")
+    parser.add_argument("--seamless", type=Path, metavar="FEATURES",
+                        help="cached Seamless split: compare fitting decoder+sources on a test half with fitting on "
+                             "Seamless clips (pipelines' phones20/seamless) alone and together with the half")
+    parser.add_argument("--seamless-hypotheses", type=Path, default=Path("checkpoints/posterior-headC-20261106/phones20"))
     parser.add_argument("--output", type=Path, required=True)
     args = parser.parse_args()
     args.output.mkdir(parents=True, exist_ok=True)
@@ -56,6 +60,9 @@ def main() -> None:
     lm = pooled.read_lm(args.lm9b)
     if args.new_sources:
         compare_pools(args, posteriors, lm)
+        return
+    if args.seamless:
+        seamless_fit(args, posteriors, lm)
         return
     rescoring.COLUMNS["multipath"] = "multipath"
     rescoring.GRID["multipath"] = (0.0, 0.5, 1.0, 2.0, 4.0, 8.0)
@@ -106,6 +113,39 @@ def compare_pools(args, posteriors: dict, lm: dict) -> None:
         result[f"{name} vs pool"] = pooled.compare(clips, picks[name], picks["pool"])
         LOGGER.info("%s vs pool: %s", name, result[f"{name} vs pool"])
     (args.output / "metrics.json").write_text(json.dumps(result, indent=2) + "\n")
+
+def seamless_fit(args, posteriors: dict, lm: dict) -> None:
+    """decoder+sources on the pool (+ --extra-base), each test half scored by weights fitted on the other half,
+    on Seamless alone, or on Seamless plus the other half."""
+    pooled.SOURCES.update({name: Path(path) for name, path in (item.split("=", 1) for item in args.extra_base)})
+    features = pooled.VARIANTS["decoder+sources"]
+    halves = {half: pooled.load_half(half, posteriors, lm) for half in ("select", "report")}
+    seamless = pooled.load_half("seamless", rescoring.phone_posteriors(args.head, args.seamless), lm,
+                                args.seamless_hypotheses)
+    seamless_weights = pooled.fit(seamless, features)[0]
+    words = sum(len(c["reference"]) for c in seamless)
+    result = {"sources": {k: str(v) for k, v in pooled.SOURCES.items()}, "seamless_clips": len(seamless),
+              "seamless_oracle": sum(min(g["errors"] for g in c["groups"]) for c in seamless) / words,
+              "seamless_fitted_wer": sum(edit_distance(c["reference"], p) for c, p in
+                                         zip(seamless, pooled.chosen(seamless, seamless_weights))) / words}
+    LOGGER.info("Seamless: %d clips, oracle %.2f%%, fitted (in-sample) %.2f%%", len(seamless),
+                100 * result["seamless_oracle"], 100 * result["seamless_fitted_wer"])
+    other = {"select": "report", "report": "select"}
+    fits = {"half": lambda half: halves[other[half]], "seamless": lambda half: seamless,
+            "seamless+half": lambda half: seamless + halves[other[half]]}
+    clips, picks = halves["select"] + halves["report"], {}
+    words = sum(len(c["reference"]) for c in clips)
+    for name, fitting in fits.items():
+        weights = {half: pooled.fit(fitting(half), features)[0] for half in halves}
+        picks[name] = sum((pooled.chosen(halves[half], weights[half]) for half in ("select", "report")), [])
+        result[name] = {"wer": sum(edit_distance(c["reference"], p) for c, p in zip(clips, picks[name])) / words,
+                        "weights": weights}
+        LOGGER.info("fit on %s: cross-fitted WER %.2f%% %s", name, 100 * result[name]["wer"], weights)
+    for name in ("seamless", "seamless+half"):
+        result[f"{name} vs half"] = pooled.compare(clips, picks[name], picks["half"])
+        LOGGER.info("%s vs half: %s", name, result[f"{name} vs half"])
+    (args.output / "metrics.json").write_text(json.dumps(result, indent=2) + "\n")
+
 
 if __name__ == "__main__":
     main()

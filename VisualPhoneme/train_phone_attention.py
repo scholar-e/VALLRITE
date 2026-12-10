@@ -218,6 +218,8 @@ def main() -> None:
     parser.add_argument("--resume", type=Path, help="start from this best.pt (fresh optimizer and schedule)")
     parser.add_argument("--patience", type=int, default=0, help="stop after N evaluations without improvement (0: off)")
     parser.add_argument("--export-only", action="store_true", help="skip training; export from OUTPUT/best.pt")
+    parser.add_argument("--export-split", nargs=3, metavar=("NAME", "DIR", "ROWS"),
+                        help="export cached split DIR rows ROWS (python slice) to OUTPUT/NAME instead of the test halves")
     args = parser.parse_args()
     args.output.mkdir(parents=True, exist_ok=True)
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(filename)s:%(lineno)d %(levelname)s %(message)s",
@@ -311,10 +313,16 @@ def main() -> None:
             atomic_save({"model": resumed, "step": 0, "config": config}, args.output / "best.pt")
 
     model.load_state_dict(torch.load(args.output / "best.pt", map_location="cpu", weights_only=True)["model"])
+    exports = (("select", test, selection), ("report", test, report))
+    if args.export_split:
+        name, directory, rows = args.export_split
+        split = Split(Path(directory), device)
+        start, stop = (int(part) if part else None for part in rows.split(":"))
+        exports = ((name, split, list(range(len(split.rows)))[start:stop]),)
     with ThermalGuard(args.output, True):
-        for name, indices in (("select", selection), ("report", report)):
+        for name, split, indices in exports:
             started = time.monotonic()
-            metrics = export(model, test, indices, args.output / name, args)
+            metrics = export(model, split, indices, args.output / name, args)
             LOGGER.info("test-%s joint beam: %s (%.0f s)", name,
                         {k: round(100 * v, 2) if isinstance(v, float) else v for k, v in metrics.items()},
                         time.monotonic() - started)

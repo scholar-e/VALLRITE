@@ -450,3 +450,23 @@ Pooled, decoder+sources, cross-fitted over all 1,321 clips (`checkpoints/crossfi
 Diminishing returns: 2.7x the pretrain data moves every source about -0.7 to -0.8 WER on its own but only -0.5 in
 the pool, inside the noise. Pretrain data is now used up; the pool's oracle (17-18%) vs WER (30%) gap says the
 rescorer, fitted on 660 clips, is the limit.
+
+### Seamless clips as rescorer fitting data (`tools/run-seamless-fit`), 2026-12-09
+
+The first 2,000 Seamless Interaction clips (batch0000; encoder-unseen, WhisperX transcripts) through all six sources
+of the 30.11% pool (20 paths each, same 9B LoRA and Qwen3.5-9B LM). Phone beam PER on them is 31.4-35.0%
+(LRS3 test about 24-27%), so the paths are about as noisy as test's, unlike LRS3 validation. Seamless pool oracle
+26.30%, in-sample fitted WER 41.38%. Decoder+sources on the swap pool, cross-fitted over all 1,321 test clips
+(`checkpoints/crossfit-seamless-20261209`):
+
+| Weights fitted on | Cross-fitted WER | vs half | 95% CI | better / worse |
+|---|---|---|---|---|
+| the other test half (660 clips; = previous best) | 30.11% | | | |
+| Seamless only (one weight set, never fitted on test) | **29.71%** | -0.41 | -0.72 to -0.09 | 78 / 51 |
+| Seamless + the other test half | 29.90% | -0.21 | -0.50 to +0.07 | 56 / 44 |
+
+Seamless-fitted weights: ctc 1, decoder 3, words 2, unknown -5, lm 1, sources 0.5 (the test halves gave decoder
+0.75 / 2.0 and unknown -20). New best, and the first rescorer gain that clears the noise; it is also a clean
+number, since no test clip touched the weights. Fitting data was a limit: more encoder-unseen clips (the rest of
+Seamless, LRS-VoxMM dev) are the next step. The CPU reached 96.5 C during the 9B ranking (thermal stop after
+4.4 h; resumed).

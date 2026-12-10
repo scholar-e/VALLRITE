@@ -34,7 +34,7 @@ WIDE = {"decoder": rescoring.GRID["decoder"] + (7.5, 10.0), "sources": rescoring
         "words": (-4.0, -3.0) + rescoring.GRID["words"], "lm": rescoring.GRID["lm"] + (1.5, 2.0)}
 
 
-def load_half(half: str, posteriors: dict, lm: dict) -> list[dict]:
+def load_half(half: str, posteriors: dict, lm: dict, hypotheses: Path = HYPOTHESES) -> list[dict]:
     by_clip = {}
     for number, (name, run) in enumerate(SOURCES.items()):
         for chunk in range(4):
@@ -42,7 +42,7 @@ def load_half(half: str, posteriors: dict, lm: dict) -> list[dict]:
                 item = json.loads(line)
                 item.update(phone_rank=item["phone_rank"] + 20 * number + 5 * chunk, source=name)
                 by_clip.setdefault(item["clip_id"], []).append(item)
-    return rescoring.attach(by_clip, HYPOTHESES / half / "phone-hypotheses.jsonl", posteriors, lm)
+    return rescoring.attach(by_clip, hypotheses / half / "phone-hypotheses.jsonl", posteriors, lm)
 
 
 def read_lm(paths: list[Path]) -> dict:
