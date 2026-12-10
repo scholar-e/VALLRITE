@@ -470,3 +470,22 @@ Seamless-fitted weights: ctc 1, decoder 3, words 2, unknown -5, lm 1, sources 0.
 number, since no test clip touched the weights. Fitting data was a limit: more encoder-unseen clips (the rest of
 Seamless, LRS-VoxMM dev) are the next step. The CPU reached 96.5 C during the 9B ranking (thermal stop after
 4.4 h; resumed).
+
+### Text-only fitting clips by unit selection (`VisualPhoneme/synthetic_features.py`), 2026-12-10: not usable yet
+
+Goal: turn transcripts without video into rescorer fitting clips. Seamless clips are CTC force-aligned to their
+transcripts (all-pretrain head), cut into per-phone (context-keyed) and whole-word segments, and new text is rendered
+by concatenating random real segments; the output is an ordinary cached split. Phone error rate of the all-pretrain
+head (real Seamless clips: about 33%):
+
+| Rendering (300 clips) | Text | Greedy PER |
+|---|---|---|
+| feature phones, cut at CTC spikes | LRS3 pretrain | 78.3% (insertions: neighbours re-emitted) |
+| feature phones, cut midway between spikes | LRS3 pretrain | 59.1% |
+| + whole-word segments when the bank has the word | LRS3 pretrain | 49.8% |
+| same, bank batch0000 only | Seamless batch0001 transcripts | 53.4% |
+| mouth crops spliced (`--video`), re-encoded | Seamless batch0001 transcripts | 76.3% (deletions) |
+
+Joins cost about 20 PER points whatever the text: Auto-AVSR features carry context well beyond a phone or word, and
+spliced crops jump in speaker, pose and lighting (902 speakers, median 10 clips each, so single-speaker splicing
+cannot cover sentences). Paths 50% wrong are far from test's 24-27%, so they were not run through the 9B pipeline.

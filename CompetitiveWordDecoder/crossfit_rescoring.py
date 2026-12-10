@@ -47,9 +47,9 @@ def main() -> None:
     parser.add_argument("--extra-base", nargs="*", default=[], metavar="NAME=PIPELINE",
                         help="more 9B pipelines added to the base pool before the comparison")
     parser.add_argument("--new-head", type=Path, help="head whose posteriors give ctc for the new pools")
-    parser.add_argument("--seamless", type=Path, metavar="FEATURES",
-                        help="cached Seamless split: compare fitting decoder+sources on a test half with fitting on "
-                             "Seamless clips (pipelines' phones20/seamless) alone and together with the half")
+    parser.add_argument("--seamless", nargs="+", metavar="NAME=FEATURES",
+                        help="Seamless sets (pipelines' phones20/NAME, cached split FEATURES): compare fitting "
+                             "decoder+sources on a test half with fitting on all sets alone and together with the half")
     parser.add_argument("--seamless-hypotheses", type=Path, default=Path("checkpoints/posterior-headC-20261106/phones20"))
     parser.add_argument("--output", type=Path, required=True)
     args = parser.parse_args()
@@ -120,8 +120,12 @@ def seamless_fit(args, posteriors: dict, lm: dict) -> None:
     pooled.SOURCES.update({name: Path(path) for name, path in (item.split("=", 1) for item in args.extra_base)})
     features = pooled.VARIANTS["decoder+sources"]
     halves = {half: pooled.load_half(half, posteriors, lm) for half in ("select", "report")}
-    seamless = pooled.load_half("seamless", rescoring.phone_posteriors(args.head, args.seamless), lm,
-                                args.seamless_hypotheses)
+    posteriors_by_split = {}
+    seamless = []
+    for name, directory in (item.split("=", 1) for item in args.seamless):
+        if directory not in posteriors_by_split:
+            posteriors_by_split[directory] = rescoring.phone_posteriors(args.head, Path(directory))
+        seamless += pooled.load_half(name, posteriors_by_split[directory], lm, args.seamless_hypotheses)
     seamless_weights = pooled.fit(seamless, features)[0]
     words = sum(len(c["reference"]) for c in seamless)
     result = {"sources": {k: str(v) for k, v in pooled.SOURCES.items()}, "seamless_clips": len(seamless),

@@ -1,12 +1,14 @@
 #!/usr/bin/env bash
-# Seamless clips (encoder-unseen) as extra fitting data for the rescorer: export 20 phone paths from each of the six
-# pool sources (head C, two attention decoders; same three on the all-pretrain head) on the first N Seamless clips,
+# Seamless clips (encoder-unseen) as extra fitting data for the rescorer: for each set NAME=FEATURES:ROWS, export 20
+# phone paths from each of the six pool sources (head C, two attention decoders; same three on the all-pretrain head),
 # decode + rank them with the same 9B LoRA, LM-score, then cross-fit decoder+sources fitted on a test half vs on
-# Seamless vs on Seamless + the half. Writes phones20/seamless/ inside existing source and pipeline dirs. Resumable.
+# Seamless vs on Seamless + the half (all sets so far, after each set). Writes phones20/NAME/ inside existing source
+# and pipeline dirs. Resumable: a step is done once its metrics.json exists; a partial step is cleared and rerun.
 set -euo pipefail
 cd /home/elinzi/Coding/VALLRITE
 QPY=.venv-qwen/bin/python GPU="tools/with-vpa-gpu .venv-vpa-gpu/bin/python"
-FEAT=datasets/seamless-interaction/prepared/batch0000/features/train ROWS=${ROWS:-:2000}
+B0=datasets/seamless-interaction/prepared/batch0000/features/train B1=datasets/seamless-interaction/prepared/batch0001/features/train
+SETS=${SETS:-"seamless=$B0::2000 seamless-b0r=$B0:2000: seamless-b1a=$B1::2535 seamless-b1b=$B1:2535:"}
 ADAPTER=checkpoints/decoder-qwen9b-headC-20261126/adapter
 chunks() {  # OUT_DIR: phone-hypotheses.jsonl (20 paths) -> chunk0-3.jsonl of 5, as the 9B pipeline reads them
   $QPY - $1 <<'PY'
@@ -21,44 +23,50 @@ for k in range(4):
             handle.write(json.dumps(dict(row, phone_hypotheses=part)) + "\n")
 PY
 }
-decode() {  # SOURCE_DIR PIPELINE_DIR
+decode() {  # SOURCE_DIR PIPELINE_DIR (set NAME from the caller)
   for k in 0 1 2 3; do
-    D=$2/phones20/seamless/decode$k; mkdir -p $D
+    D=$2/phones20/$NAME/decode$k; mkdir -p $D
+    test -f $D/visual/metrics.json || rm -rf $D/visual $D/ranked
     test -f $D/visual/metrics.json || timeout --signal=TERM --kill-after=60s 10800 tools/with-vpa-gpu $QPY \
-      -m CompetitiveWordDecoder.evaluate_llama_visual --hypotheses $1/seamless/chunk$k.jsonl \
+      -m CompetitiveWordDecoder.evaluate_llama_visual --hypotheses $1/$NAME/chunk$k.jsonl \
       --adapter $ADAPTER --output $D/visual > $D/visual.log 2>&1
-    test -f $D/ranked/scores.jsonl || timeout --signal=TERM --kill-after=60s 7200 tools/with-vpa-gpu $QPY \
-      -m CompetitiveWordDecoder.evaluate_probability_ranker --hypotheses $1/seamless/chunk$k.jsonl \
+    test -f $D/ranked/metrics.json || rm -rf $D/ranked
+    test -f $D/ranked/metrics.json || timeout --signal=TERM --kill-after=60s 7200 tools/with-vpa-gpu $QPY \
+      -m CompetitiveWordDecoder.evaluate_probability_ranker --hypotheses $1/$NAME/chunk$k.jsonl \
       --decoder-report $D/visual/metrics.json --adapter $ADAPTER --output $D/ranked > $D/ranked.log 2>&1
   done
-  test -f $2/lm-seamless.jsonl || timeout --signal=TERM --kill-after=30s 3600 tools/with-vpa-gpu $QPY \
-    -m CompetitiveWordDecoder.lm_sentence_scores --scores $2/phones20/seamless/decode{0,1,2,3}/ranked/scores.jsonl \
-    --output $2/lm-seamless.jsonl > $2/lm-seamless.log 2>&1
-  echo "$2: $(wc -l < $2/phones20/seamless/decode3/ranked/scores.jsonl) ranked rows"
+  test -f $2/lm-$NAME.done || { timeout --signal=TERM --kill-after=30s 3600 tools/with-vpa-gpu $QPY \
+    -m CompetitiveWordDecoder.lm_sentence_scores --scores $2/phones20/$NAME/decode{0,1,2,3}/ranked/scores.jsonl \
+    --output $2/lm-$NAME.jsonl > $2/lm-$NAME.log 2>&1 && touch $2/lm-$NAME.done; }
+  echo "$2 $NAME: $(wc -l < $2/phones20/$NAME/decode3/ranked/scores.jsonl) ranked rows"
 }
-LM=()
+P=checkpoints/decoder-qwen9b-headC-pretrainall-20261207-pipeline
+A=checkpoints/phone-attention-pretrainall-20261207-pipeline9b B=checkpoints/phone-attention-pretrainall-seed2-20261207-pipeline9b
+LM=() DONE=()
+for set in $SETS; do
+NAME=${set%%=*} rest=${set#*=}; FEAT=${rest%%:*} ROWS=${rest#*:}
 for run in "checkpoints/posterior-headC-20261106/phones20 checkpoints/autoavsr-phone-C-masked-20261106/best.pt checkpoints/decoder-qwen9b-headC-20261126-pipeline" \
            "checkpoints/posterior-headC-pretrainall-20261207/phones20 checkpoints/autoavsr-phone-C-pretrainall-20261207/best.pt checkpoints/decoder-qwen9b-headC-pretrainall-20261207-pipeline"; do
   set -- $run
-  test -f $1/seamless/phone-hypotheses.jsonl || $GPU -m VisualPhoneme.export_autoavsr_phone_nbest --head $2 \
-    --features $FEAT --rows "$ROWS" --top-n 20 --output $1/seamless
-  chunks $1/seamless; decode $1 $3; LM+=($3/lm-seamless.jsonl)
+  test -f $1/$NAME/phone-hypotheses.jsonl || $GPU -m VisualPhoneme.export_autoavsr_phone_nbest --head $2 \
+    --features $FEAT --rows "$ROWS" --top-n 20 --output $1/$NAME
+  chunks $1/$NAME; decode $1 $3; LM+=($3/lm-$NAME.jsonl)
 done
 for run in "phone-attention-20261130 autoavsr-phone-C-masked-20261106" "phone-attention-seed2-20261130 autoavsr-phone-C-masked-20261106" \
            "phone-attention-pretrainall-20261207 autoavsr-phone-C-pretrainall-20261207" \
            "phone-attention-pretrainall-seed2-20261207 autoavsr-phone-C-pretrainall-20261207"; do
   set -- $run; O=checkpoints/$1
-  test -f $O/seamless/phone-hypotheses.jsonl || timeout --signal=TERM --kill-after=120s 7200 $GPU \
+  test -f $O/$NAME/phone-hypotheses.jsonl || timeout --signal=TERM --kill-after=120s 7200 $GPU \
     -m VisualPhoneme.train_phone_attention --output $O --head checkpoints/$2/best.pt --export-only \
-    --export-split seamless $FEAT "$ROWS" > $O.seamless.stdout 2>&1
-  grep "joint beam" $O.seamless.stdout | tail -1 | cut -c25-200
-  chunks $O/seamless; decode $O $O-pipeline9b; LM+=($O-pipeline9b/lm-seamless.jsonl)
+    --export-split $NAME $FEAT "$ROWS" > $O.$NAME.stdout 2>&1
+  grep "joint beam" $O.$NAME.stdout | tail -1 | cut -c25-200
+  chunks $O/$NAME; decode $O $O-pipeline9b; LM+=($O-pipeline9b/lm-$NAME.jsonl)
 done
-P=checkpoints/decoder-qwen9b-headC-pretrainall-20261207-pipeline
-A=checkpoints/phone-attention-pretrainall-20261207-pipeline9b B=checkpoints/phone-attention-pretrainall-seed2-20261207-pipeline9b
-OUT=checkpoints/crossfit-seamless-20261209
+DONE+=($NAME=$FEAT)
+OUT=checkpoints/crossfit-seamless-20261209; test ${#DONE[@]} = 1 || OUT=$OUT-$NAME
 test -f $OUT/metrics.json || $QPY -m CompetitiveWordDecoder.crossfit_rescoring \
-  --head checkpoints/autoavsr-phone-C-pretrainall-20261207/best.pt --seamless $FEAT \
+  --head checkpoints/autoavsr-phone-C-pretrainall-20261207/best.pt --seamless "${DONE[@]}" \
   --lm9b checkpoints/phone-attention-union60/lm-scores.jsonl $P/lm-scores.jsonl $A/lm-scores.jsonl $B/lm-scores.jsonl "${LM[@]}" \
   --extra-base new-headC=$P new-attention1=$A new-attention2=$B --output $OUT
 grep "Seamless\|cross-fitted\|vs half" $OUT/crossfit.log | cut -c25-
+done
