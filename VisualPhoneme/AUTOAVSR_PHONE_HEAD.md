@@ -471,6 +471,20 @@ number, since no test clip touched the weights. Fitting data was a limit: more e
 Seamless, LRS-VoxMM dev) are the next step. The CPU reached 96.5 C during the 9B ranking (thermal stop after
 4.4 h; resumed).
 
+All 9,916 prepared Seamless clips (2026-12-11, `checkpoints/crossfit-seamless-20261209-seamless-b1b`; sets added
+in order, each row cumulative; PER on the later sets 36-39%):
+
+| Seamless fitting clips | Seamless only | vs half (95% CI) | Seamless + half |
+|---|---|---|---|
+| 2,000 | 29.71% | -0.41 (-0.72 to -0.09) | 29.90% |
+| 4,846 | 29.67% | -0.44 (-0.80 to -0.06) | 29.73% |
+| 7,381 | 29.78% | -0.32 (-0.67 to +0.03) | 29.80% |
+| 9,916 | **29.66%** | -0.45 (-0.76 to -0.13) | 29.75% |
+
+Flat from 2,000 clips on: the gain comes from fitting off test, not from fitting data size, so the six-weight
+rescorer is saturated. Final weights: ctc 1, decoder 3, words 1.5, unknown -5, lm 1, sources 0.5 (decoder is back
+inside the grid, so no wider grid is needed). More fitting clips, LRS-VoxMM included, won't move this rescorer.
+
 ### Text-only fitting clips by unit selection (`VisualPhoneme/synthetic_features.py`), 2026-12-10: not usable yet
 
 Goal: turn transcripts without video into rescorer fitting clips. Seamless clips are CTC force-aligned to their
