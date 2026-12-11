@@ -35,9 +35,12 @@ decode() {  # SOURCE_DIR PIPELINE_DIR (set NAME from the caller)
       -m CompetitiveWordDecoder.evaluate_probability_ranker --hypotheses $1/$NAME/chunk$k.jsonl \
       --decoder-report $D/visual/metrics.json --adapter $ADAPTER --output $D/ranked > $D/ranked.log 2>&1
   done
-  test -f $2/lm-$NAME.done || { timeout --signal=TERM --kill-after=30s 3600 tools/with-vpa-gpu $QPY \
-    -m CompetitiveWordDecoder.lm_sentence_scores --scores $2/phones20/$NAME/decode{0,1,2,3}/ranked/scores.jsonl \
-    --output $2/lm-$NAME.jsonl > $2/lm-$NAME.log 2>&1 && touch $2/lm-$NAME.done; }
+  if ! test -f $2/lm-$NAME.done; then  # batch 8: long Seamless sentences overflow 32 GB at the default 32
+    timeout --signal=TERM --kill-after=30s 7200 tools/with-vpa-gpu $QPY \
+      -m CompetitiveWordDecoder.lm_sentence_scores --scores $2/phones20/$NAME/decode{0,1,2,3}/ranked/scores.jsonl \
+      --batch-size 8 --output $2/lm-$NAME.jsonl > $2/lm-$NAME.log 2>&1
+    touch $2/lm-$NAME.done
+  fi
   echo "$2 $NAME: $(wc -l < $2/phones20/$NAME/decode3/ranked/scores.jsonl) ranked rows"
 }
 P=checkpoints/decoder-qwen9b-headC-pretrainall-20261207-pipeline
