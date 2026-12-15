@@ -503,3 +503,23 @@ head (real Seamless clips: about 33%):
 Joins cost about 20 PER points whatever the text: Auto-AVSR features carry context well beyond a phone or word, and
 spliced crops jump in speaker, pose and lighting (902 speakers, median 10 clips each, so single-speaker splicing
 cannot cover sentences). Paths 50% wrong are far from test's 24-27%, so they were not run through the 9B pipeline.
+
+### Learned reranker trained on Seamless (`CompetitiveWordDecoder/seamless_reranker.py`), 2026-12-14
+
+The grid rescorer saturated (above) while the test pool oracle is 18.21%, so the chooser, not its data, is the
+limit. Each candidate sentence gets 35 features (the grid's six, its grid score and rank, CTC per phone, LM per
+word, length vs the head's expected phone count, consensus with the grid's top 30, and per source of the six:
+present, best decoder log prob, best phone path score). A softmax over the clip's candidates is trained to minimise
+expected word errors on all 9,916 Seamless clips; model and L2 chosen by 5-fold CV on Seamless, then scored once on
+all 1,321 test clips (no test clip in any fit). The grid baseline reproduces 29.66%.
+
+| Chooser | Seamless 5-fold CV | Test (1,321 clips) | vs grid (95% CI) | better / worse |
+|---|---|---|---|---|
+| six-weight grid (Seamless fit) | 44.59% (in-sample) | 29.66% | | |
+| linear, 35 features | 44.31% | | | |
+| MLP 16 hidden, L2 1e-4 (chosen) | 44.08% | **29.33%** | -0.32 (-0.59 to -0.07) | 44 / 28 |
+| MLP 64 hidden | 44.40% | | | |
+
+New best and clean, but small: richer score features close 0.3 of the 11-point gap to the oracle. The remaining gap
+needs evidence these scores don't carry (the 9B reading the candidates side by side), not more score features.
+(`checkpoints/seamless-reranker-20261214`; CPU, about 40 min.)

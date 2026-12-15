@@ -89,6 +89,10 @@ def sentence_groups(candidates: list[dict], log_probabilities: torch.Tensor,
             # comparable across sets whose phone path scores come from different models
             "sources": len({e.get("source") for _, _, e in entries}),
             "decoder": logsumexp([e["decoder_log_probability"] for _, _, e in entries]),
+            # per-source evidence for seamless_reranker.py: source -> (best decoder log prob, best phone path score)
+            "by_source": {s: (max(e["decoder_log_probability"] for _, _, e in entries if e.get("source") == s),
+                              max(e["phone_path_log_score"] for _, _, e in entries if e.get("source") == s))
+                          for s in {e.get("source") for _, _, e in entries}},
         })
     return result
 

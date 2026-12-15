@@ -1,0 +1,193 @@
+"""Learned reranker trained on the Seamless candidate lists, scored once on all 1,321 test clips.
+
+The six-weight grid rescorer fitted on Seamless (29.66% cross-fitted) stopped improving from 2,000 to 9,916 fitting
+clips while the pool oracle is ~18%, so the limit is the chooser, not its data. Here each candidate sentence gets
+~35 features: the grid's evidence, per-source decoder and phone path scores, rank, length fit, and consensus with the
+other candidates; a softmax over the clip's candidates (linear or MLP) is trained to minimise expected word errors
+(as learned_reranker.py). Model and L2 are chosen by 5-fold cross-validation on Seamless; no test clip is used for
+fitting, so the test number is clean. Compared with the grid fitted on the same Seamless clips.
+"""
+import argparse
+import json
+import logging
+import math
+from pathlib import Path
+
+import torch
+from torch import nn
+
+from CompetitiveWordDecoder import learned_reranker as learned
+from CompetitiveWordDecoder import pooled_rescoring as pooled
+from CompetitiveWordDecoder import posterior_rescoring as rescoring
+from CompetitiveWordDecoder.train_vallr_clean import edit_distance
+from VisualPhoneme.blank_losses import expected_phone_count
+
+LOGGER = logging.getLogger(__name__)
+P = "checkpoints/decoder-qwen9b-headC-pretrainall-20261207-pipeline"
+A = "checkpoints/phone-attention-pretrainall-20261207-pipeline9b"
+B = "checkpoints/phone-attention-pretrainall-seed2-20261207-pipeline9b"
+EXTRA = {"new-headC": Path(P), "new-attention1": Path(A), "new-attention2": Path(B)}
+B0 = "datasets/seamless-interaction/prepared/batch0000/features/train"
+B1 = "datasets/seamless-interaction/prepared/batch0001/features/train"
+SETS = {"seamless": B0, "seamless-b0r": B0, "seamless-b1a": B1, "seamless-b1b": B1}
+# Same files and order as tools/run-seamless-fit (the last duplicate sentence wins in read_lm).
+LM_FILES = ["checkpoints/phone-attention-union60/lm-scores.jsonl"] + [f"{d}/lm-scores.jsonl" for d in (P, A, B)] + [
+    f"checkpoints/{d}/lm-{name}.jsonl" for name in SETS for d in (
+        "decoder-qwen9b-headC-20261126-pipeline", "decoder-qwen9b-headC-pretrainall-20261207-pipeline",
+        "phone-attention-20261130-pipeline9b", "phone-attention-seed2-20261130-pipeline9b",
+        "phone-attention-pretrainall-20261207-pipeline9b", "phone-attention-pretrainall-seed2-20261207-pipeline9b")]
+GRID_WEIGHTS = {"ctc": 1.0, "decoder": 3.0, "words": 1.5, "unknown": -5.0, "lm": 1.0, "sources": 0.5}  # 9,916-clip fit
+SOURCE_NAMES = list(pooled.SOURCES) + list(EXTRA)
+NAMES = ["ctc", "ctc_per_phone", "infeasible", "decoder", "lm", "lm_per_word", "words_count", "unknown", "sources",
+         "log_paths", "log_first", "empty", "phone_gap", "abs_phone_gap", "grid", "log_grid_rank", "consensus"] + [
+    f"{s}_{kind}" for s in SOURCE_NAMES for kind in ("present", "decoder", "path")]
+TOP = 30  # consensus against the grid's top candidates only (pairwise edit distances are the slow part)
+CONFIGS = [(hidden, l2) for hidden in (0, 16, 64) for l2 in (1e-4, 1e-3, 1e-2)]
+
+
+def clip_features(clip: dict, expected_phones: float) -> torch.Tensor:
+    groups = clip["groups"]
+    finite = [g["ctc"] for g in groups if math.isfinite(g["ctc"])] or [0.0]
+    ctc = [g["ctc"] if math.isfinite(g["ctc"]) else min(finite) - 20.0 for g in groups]
+    grid = [sum(w * (c if f == "ctc" else g[rescoring.COLUMNS[f]]) for f, w in GRID_WEIGHTS.items())
+            for g, c in zip(groups, ctc)]
+    order = sorted(range(len(groups)), key=lambda i: (-grid[i], groups[i]["first_index"]))
+    rank = {i: r for r, i in enumerate(order)}
+    top = order[:TOP]
+    weights = learned.softmax([grid[i] for i in top])
+    best = {s: [max((g["by_source"][s][k] for g in groups if s in g["by_source"]), default=0.0) for k in (0, 1)]
+            for s in SOURCE_NAMES}
+    rows = []
+    for i, g in enumerate(groups):
+        words = max(g["words_count"], 1)
+        row = [ctc[i] - max(ctc), ctc[i] / max(g["phones"], 1), float(not math.isfinite(g["ctc"])),
+               g["decoder"] - max(h["decoder"] for h in groups), g["lm"] - max(h["lm"] for h in groups),
+               g["lm"] / words, g["words_count"], g["unknown"], g["sources"], math.log(g["paths"]),
+               math.log1p(g["first_index"]), float(not g["words"]), g["phones"] - expected_phones,
+               abs(g["phones"] - expected_phones), grid[i] - grid[order[0]], math.log1p(rank[i]),
+               sum(w * edit_distance(g["words"], groups[j]["words"]) / max(len(g["words"]), len(groups[j]["words"]), 1)
+                   for w, j in zip(weights, top))]
+        for s in SOURCE_NAMES:  # absent: 0 present and a fixed -30 gap below the source's best
+            value = g["by_source"].get(s)
+            row += [1.0, value[0] - best[s][0], value[1] - best[s][1]] if value else [0.0, -30.0, -30.0]
+        rows.append(row)
+    return torch.tensor(rows, dtype=torch.float32)
+
+
+def featurise(clips: list[dict], posteriors: dict) -> list[dict]:
+    for clip in clips:
+        logits = posteriors[clip["clip_id"]]
+        expected = float(expected_phone_count(logits[:, None], torch.tensor([len(logits)]))[0])
+        clip["x"] = clip_features(clip, expected)
+        clip["errors"] = torch.tensor([float(g["errors"]) for g in clip["groups"]])
+    return clips
+
+
+class Net(nn.Module):
+    def __init__(self, hidden: int, mean: torch.Tensor, std: torch.Tensor):
+        super().__init__()
+        self.register_buffer("mean", mean)
+        self.register_buffer("std", std)
+        self.net = (nn.Linear(len(NAMES), 1) if not hidden
+                    else nn.Sequential(nn.Linear(len(NAMES), hidden), nn.Tanh(), nn.Linear(hidden, 1)))
+
+    def forward(self, x: torch.Tensor) -> torch.Tensor:
+        return self.net((x - self.mean) / self.std)[..., 0]
+
+
+def pad(clips: list[dict]) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
+    width = max(len(c["groups"]) for c in clips)
+    x, errors = torch.zeros(len(clips), width, len(NAMES)), torch.zeros(len(clips), width)
+    mask = torch.zeros(len(clips), width, dtype=torch.bool)
+    for i, c in enumerate(clips):
+        n = len(c["groups"])
+        x[i, :n], errors[i, :n], mask[i, :n] = c["x"], c["errors"], True
+    return x, errors, mask
+
+
+def train(clips: list[dict], hidden: int, l2: float, steps: int = 500, seed: int = 0) -> Net:
+    torch.manual_seed(seed)
+    x, errors, mask = pad(clips)
+    flat = x[mask]
+    net = Net(hidden, flat.mean(0), flat.std(0).clamp_min(1e-6))
+    words = sum(len(c["reference"]) for c in clips)
+    optimiser = torch.optim.Adam(net.parameters(), lr=0.03 if not hidden else 0.01)
+    for _ in range(steps):
+        probabilities = net(x).masked_fill(~mask, -math.inf).softmax(-1)
+        loss = (probabilities * errors).sum() / words  # expected WER of the softmax choice
+        loss = loss + l2 * sum((p ** 2).sum() for name, p in net.named_parameters() if "weight" in name)
+        optimiser.zero_grad()
+        loss.backward()
+        optimiser.step()
+    return net.eval()
+
+
+@torch.no_grad()
+def choose(net: Net, clips: list[dict]) -> list[list[str]]:
+    return [max(zip(net(c["x"]).tolist(), c["groups"]), key=lambda p: (p[0], -p[1]["first_index"]))[1]["words"]
+            for c in clips]
+
+
+def wer(clips: list[dict], picks: list[list[str]]) -> float:
+    return sum(edit_distance(c["reference"], p) for c, p in zip(clips, picks)) / sum(len(c["reference"]) for c in clips)
+
+
+def main() -> None:
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--head", type=Path, default=Path("checkpoints/autoavsr-phone-C-pretrainall-20261207/best.pt"))
+    parser.add_argument("--features", type=Path, default=Path("checkpoints/autoavsr-features-20261102/test"))
+    parser.add_argument("--hypotheses", type=Path, default=Path("checkpoints/posterior-headC-20261106/phones20"))
+    parser.add_argument("--limit", type=int, help="smoke test: first N clips of each set")
+    parser.add_argument("--output", type=Path, required=True)
+    args = parser.parse_args()
+    args.output.mkdir(parents=True, exist_ok=True)
+    logging.basicConfig(level=logging.INFO, format="%(asctime)s %(filename)s:%(lineno)d %(message)s", force=True,
+                        handlers=[logging.FileHandler(args.output / "reranker.log"), logging.StreamHandler()])
+    pooled.SOURCES.update(EXTRA)
+    lm = pooled.read_lm([Path(p) for p in LM_FILES])
+    posteriors = rescoring.phone_posteriors(args.head, args.features)
+    test = featurise(sum((pooled.load_half(h, posteriors, lm)[:args.limit] for h in ("select", "report")), []),
+                     posteriors)
+    seamless, cache = [], {}
+    for name, directory in SETS.items():
+        cache.setdefault(directory, rescoring.phone_posteriors(args.head, Path(directory)))
+        seamless += featurise(pooled.load_half(name, cache[directory], lm, args.hypotheses)[:args.limit],
+                              cache[directory])
+    LOGGER.info("%d Seamless clips, %d test clips, %.1f candidates each, %d features", len(seamless), len(test),
+                sum(len(c["groups"]) for c in seamless) / len(seamless), len(NAMES))
+    grid_picks = pooled.chosen(test, GRID_WEIGHTS)
+    result = {"features": NAMES, "grid_weights": GRID_WEIGHTS, "test_grid_wer": wer(test, grid_picks),
+              "test_oracle": sum(min(g["errors"] for g in c["groups"]) for c in test) / sum(
+                  len(c["reference"]) for c in test), "cv_seamless": {}}
+    folds = learned.folds(len(seamless), 5)
+    result["cv_seamless"]["grid"] = wer(seamless, pooled.chosen(seamless, GRID_WEIGHTS))  # in-sample for the grid
+    for hidden, l2 in CONFIGS:
+        picks = [None] * len(seamless)
+        for held in folds:
+            held_set = set(held)
+            net = train([c for i, c in enumerate(seamless) if i not in held_set], hidden, l2)
+            for i, p in zip(held, choose(net, [seamless[i] for i in held])):
+                picks[i] = p
+        result["cv_seamless"][f"hidden={hidden} l2={l2:g}"] = wer(seamless, picks)
+        LOGGER.info("CV hidden=%d l2=%g: %.2f%% (grid in-sample %.2f%%)", hidden, l2,
+                    100 * wer(seamless, picks), 100 * result["cv_seamless"]["grid"])
+    chosen = min((k for k in result["cv_seamless"] if k != "grid"), key=result["cv_seamless"].get)
+    hidden, l2 = (float(part.split("=")[1]) for part in chosen.split())
+    net = train(seamless, int(hidden), l2)
+    picks = choose(net, test)
+    result.update(chosen=chosen, test_wer=wer(test, picks), vs_grid=pooled.compare(test, picks, grid_picks))
+    LOGGER.info("chosen %s; test (all %d clips) %.2f%% vs grid %.2f%% (oracle %.2f%%): %s", chosen, len(test),
+                100 * result["test_wer"], 100 * result["test_grid_wer"], 100 * result["test_oracle"],
+                result["vs_grid"])
+    if not hidden:
+        result["linear_weights"] = dict(zip(NAMES, net.net.weight[0].tolist()))
+    torch.save(net.state_dict(), args.output / "reranker.pt")
+    with (args.output / "test-selected.jsonl").open("w") as handle:
+        for clip, words in zip(test, picks):
+            handle.write(json.dumps({"clip_id": clip["clip_id"], "reference": " ".join(clip["reference"]),
+                                     "text": " ".join(words)}) + "\n")
+    (args.output / "metrics.json").write_text(json.dumps(result, indent=2) + "\n")
+
+
+if __name__ == "__main__":
+    main()
