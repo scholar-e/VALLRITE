@@ -128,6 +128,15 @@ def choose(net: Net, clips: list[dict]) -> list[list[str]]:
             for c in clips]
 
 
+@torch.no_grad()
+def top_list(clip: dict, net: Net, k: int, split: str) -> str:
+    scores = net(clip["x"]).tolist()
+    order = sorted(range(len(scores)), key=lambda i: (-scores[i], clip["groups"][i]["first_index"]))[:k]
+    return json.dumps({"split": split, "clip_id": clip["clip_id"], "reference": " ".join(clip["reference"]),
+                       "candidates": [{"text": " ".join(clip["groups"][i]["words"]), "score": scores[i],
+                                       "errors": clip["groups"][i]["errors"]} for i in order]})
+
+
 def wer(clips: list[dict], picks: list[list[str]]) -> float:
     return sum(edit_distance(c["reference"], p) for c, p in zip(clips, picks)) / sum(len(c["reference"]) for c in clips)
 
@@ -138,6 +147,9 @@ def main() -> None:
     parser.add_argument("--features", type=Path, default=Path("checkpoints/autoavsr-features-20261102/test"))
     parser.add_argument("--hypotheses", type=Path, default=Path("checkpoints/posterior-headC-20261106/phones20"))
     parser.add_argument("--limit", type=int, help="smoke test: first N clips of each set")
+    parser.add_argument("--config", help='skip CV and use this configuration, e.g. "hidden=16 l2=0.0001"')
+    parser.add_argument("--dump", type=int, metavar="K", help="write lists.jsonl: each clip's top K candidates by "
+                        "reranker score (Seamless: out-of-fold scores; test: the model trained on all Seamless)")
     parser.add_argument("--output", type=Path, required=True)
     args = parser.parse_args()
     args.output.mkdir(parents=True, exist_ok=True)
@@ -161,7 +173,7 @@ def main() -> None:
                   len(c["reference"]) for c in test), "cv_seamless": {}}
     folds = learned.folds(len(seamless), 5)
     result["cv_seamless"]["grid"] = wer(seamless, pooled.chosen(seamless, GRID_WEIGHTS))  # in-sample for the grid
-    for hidden, l2 in CONFIGS:
+    for hidden, l2 in [] if args.config else CONFIGS:
         picks = [None] * len(seamless)
         for held in folds:
             held_set = set(held)
@@ -171,7 +183,7 @@ def main() -> None:
         result["cv_seamless"][f"hidden={hidden} l2={l2:g}"] = wer(seamless, picks)
         LOGGER.info("CV hidden=%d l2=%g: %.2f%% (grid in-sample %.2f%%)", hidden, l2,
                     100 * wer(seamless, picks), 100 * result["cv_seamless"]["grid"])
-    chosen = min((k for k in result["cv_seamless"] if k != "grid"), key=result["cv_seamless"].get)
+    chosen = args.config or min((k for k in result["cv_seamless"] if k != "grid"), key=result["cv_seamless"].get)
     hidden, l2 = (float(part.split("=")[1]) for part in chosen.split())
     net = train(seamless, int(hidden), l2)
     picks = choose(net, test)
@@ -186,6 +198,15 @@ def main() -> None:
         for clip, words in zip(test, picks):
             handle.write(json.dumps({"clip_id": clip["clip_id"], "reference": " ".join(clip["reference"]),
                                      "text": " ".join(words)}) + "\n")
+    if args.dump:
+        with (args.output / "lists.jsonl").open("w") as handle:
+            for fold, held in enumerate(folds):
+                held_set = set(held)
+                fold_net = train([c for i, c in enumerate(seamless) if i not in held_set], int(hidden), l2)
+                for i in held:
+                    handle.write(top_list(seamless[i], fold_net, args.dump, f"seamless{fold}") + "\n")
+            for clip in test:
+                handle.write(top_list(clip, net, args.dump, "test") + "\n")
     (args.output / "metrics.json").write_text(json.dumps(result, indent=2) + "\n")
 
 
