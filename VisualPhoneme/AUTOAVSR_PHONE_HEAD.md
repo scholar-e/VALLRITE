@@ -538,3 +538,19 @@ reranker scores) and is trained to put probability on the lowest-error letter(s)
 A tie on test: it changes 421 choices with near-equal wins and losses (combining with the reranker score picks the
 chooser alone on the held-out clips). Plain listwise training; the GER literature's fixes (curated example pools,
 shuffled candidate order, permutation averaging) are untried. `checkpoints/listwise-chooser-20261215`.
+
+### Masked-LM (both-sides) sentence score in the learned reranker (`CompetitiveWordDecoder/mlm_sentence_scores.py`), 2026-12-15
+
+RoBERTa-large pseudo-log-likelihood (each token masked in turn, scored from both sides) of all 651,591 distinct
+candidate sentences (GPU, about 15 min of compute; resumed once after a thermal kill caused by other CPU jobs). Two
+features added to the reranker (PLL minus the clip's best; PLL per token), same protocol: 5-fold CV on Seamless
+picks the model, scored once on all 1,321 test clips.
+
+| Reranker | Seamless 5-fold CV | Test | vs previous reranker (95% CI) | better / worse |
+|---|---|---|---|---|
+| 35 features (2026-12-14) | 44.08% | 29.33% | | |
+| + masked-LM PLL (37 features; linear chosen) | 43.99% | **28.92%** | -0.42 (-0.72 to -0.12) | 61 / 33 |
+
+New best, and the first gain from a new kind of evidence rather than a new combiner: against the six-weight grid it
+is -0.74 (CI -1.06 to -0.45). A left-to-right 35B score did not help (2026-12-01); a 355M model that reads both
+sides does. `checkpoints/seamless-reranker-pll-20261215`.
