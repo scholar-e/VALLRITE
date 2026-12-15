@@ -523,3 +523,18 @@ all 1,321 test clips (no test clip in any fit). The grid baseline reproduces 29.
 New best and clean, but small: richer score features close 0.3 of the 11-point gap to the oracle. The remaining gap
 needs evidence these scores don't carry (the 9B reading the candidates side by side), not more score features.
 (`checkpoints/seamless-reranker-20261214`; CPU, about 40 min.)
+
+### 9B listwise chooser (`CompetitiveWordDecoder/train_listwise_chooser.py`), 2026-12-15
+
+Fresh Qwen3.5-9B-Base LoRA (r 16, 1 epoch, 9,516 Seamless lists; about 75 min) reads the pretrain-all head's top 3
+phone paths and the reranker's top 10 sentences (lettered A-J in reranker order, Seamless order from out-of-fold
+reranker scores) and is trained to put probability on the lowest-error letter(s). Top-10 oracle on test: 21.01%.
+
+| | 400 held-out Seamless | Test (1,321) | vs reranker (95% CI) | better / worse |
+|---|---|---|---|---|
+| learned reranker (candidate A) | 44.24% | 29.33% | | |
+| 9B chooser | 42.71% | 28.96% | -0.38 (-0.98 to +0.24) | 212 / 209 |
+
+A tie on test: it changes 421 choices with near-equal wins and losses (combining with the reranker score picks the
+chooser alone on the held-out clips). Plain listwise training; the GER literature's fixes (curated example pools,
+shuffled candidate order, permutation averaging) are untried. `checkpoints/listwise-chooser-20261215`.

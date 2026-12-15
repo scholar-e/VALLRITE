@@ -65,11 +65,18 @@ def main() -> None:
                                                  dtype=torch.bfloat16).cuda().eval()
     self_check(model, tokenizer)
     partial = args.output.with_name(args.output.name + ".partial")
-    with ThermalGuard(args.output.parent, True), partial.open("w") as handle:
+    if partial.exists():  # resume after a thermal kill: keep whole rows, score the rest
+        text = partial.read_text()
+        partial.write_text(text[:text.rfind("\n") + 1])
+        done = {json.loads(line)["text"] for line in partial.open()}
+        sentences = [s for s in sentences if s not in done]
+        LOGGER.info("resuming: %d already scored, %d left", len(done), len(sentences))
+    with ThermalGuard(args.output.parent, True), partial.open("a") as handle:
         for start in range(0, len(sentences), 50000):
             part = sentences[start:start + 50000]
             for text, (pll, count) in zip(part, pseudo_log_likelihoods(model, tokenizer, part, args.batch_tokens)):
                 handle.write(json.dumps({"text": text, "pll": pll, "tokens": count, "scorer": args.model}) + "\n")
+            handle.flush()
             LOGGER.info("%d/%d sentences", min(start + 50000, len(sentences)), len(sentences))
     partial.replace(args.output)
 
