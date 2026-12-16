@@ -605,3 +605,12 @@ better single chooser (29.81% vs 30.44% / 30.23% alone) and matches the letter c
 but the two-weight mixes pick large weights (10, 5) on the 400-clip holdout, improve the holdout (42.01% -> 41.01%)
 and get significantly worse on test: the holdout is too small (and Seamless too unlike LRS3) to fit two chooser
 weights. 28.23% stays the best clean number; the chooser family looks saturated at about 28.2-28.4%.
+
+**Correction, 2026-12-16 (adversarial review).** "Confirmed" above overstates 28.23%. It was the first chooser run and
+its comparison was pre-declared, but it is also the test-best of six chooser variants scored on test, and its
+significance did not replicate: seed 2 -0.37 (CI -0.76 to +0.04), two-seed average -0.33 (-0.73 to +0.06),
+generator -0.43 (-0.93 to +0.07), all vs the reranker's 28.73%. Choosing among the six by holdout WER alone would pick
+both seeds + generator (holdout 41.01%, test 28.88%). Fair statement: one chooser adds about 0.3-0.5 points over the
+reranker, same direction in three independent runs; the clean, unselected number is the reranker's 28.73%. All
+reported numbers were recomputed independently from the saved files by three reviewers and match exactly; no route
+for test data into any fitted value was found.
