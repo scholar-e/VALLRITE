@@ -7,21 +7,31 @@ errors (loss -log sum of their probabilities over the ten letters). Training dat
 order comes from out-of-fold reranker scores; 400 Seamless clips are held out to fit one weight for combining
 with the reranker score. Test (all 1,321 clips) is scored once: the chooser alone and combined, each against the
 reranker's own choice (candidate A).
+
+``--generate`` trains the same prompt to write the transcript instead (target: the reference); each candidate's
+score is then minus its word edit distance to the generated sentence (averaged over candidate orders), and the
+free generation is reported too. ``--combine`` (CPU only) mixes saved scores of several runs: each argument is a
+comma-separated group of run directories whose scores are averaged (e.g. seeds), and one weight per group is
+fitted on the held-out clips. A killed training run resumes from its last 2,000-example save.
 """
 import argparse
+import itertools
 import json
 import logging
 import math
 from pathlib import Path
 import random
+import shutil
 import time
 
+import numpy as np
 import torch
 from peft import LoraConfig, PeftModel, get_peft_model
 from transformers import AutoModelForCausalLM, AutoTokenizer
 
 from CompetitiveWordDecoder import pooled_rescoring as pooled
-from CompetitiveWordDecoder.train_vallr_clean import LORA_TARGETS
+from CompetitiveWordDecoder.train_vallr_clean import LORA_TARGETS, edit_distance
+from PhonemeDecoder.evaluate_qwen_direct import words
 from VisualPhoneme.thermal import ThermalGuard
 
 LOGGER = logging.getLogger(__name__)
@@ -36,12 +46,12 @@ def phone_evidence(directory: Path) -> dict[str, list[str]]:
             for path in directory.glob("*/phone-hypotheses.jsonl") for line in path.open()}
 
 
-def prompt(paths: list[str], candidates: list[dict]) -> str:
+def prompt(paths: list[str], candidates: list[dict], ending: str = "Most accurate candidate:") -> str:
     return ("Lip-reading phone hypotheses (ARPAbet, best first):\n"
             + "".join(f"{i + 1}. {p}\n" for i, p in enumerate(paths))
             + "Candidate transcripts:\n"
             + "".join(f"{LETTERS[i]}. {c['text']}\n" for i, c in enumerate(candidates))
-            + "Most accurate candidate:")
+            + ending)
 
 
 def letter_log_probs(model, tokenizer, letters: torch.Tensor, rows: list[dict], evidence: dict) -> torch.Tensor:
@@ -50,6 +60,27 @@ def letter_log_probs(model, tokenizer, letters: torch.Tensor, rows: list[dict], 
     ids = tokenizer(prompt(evidence[row["clip_id"]], row["candidates"]), return_tensors="pt").input_ids.cuda()
     logits = model(input_ids=ids).logits[0, -1].float()
     return logits[letters[:len(row["candidates"])]].log_softmax(-1)
+
+
+def generation_loss(model, tokenizer, row: dict, evidence: dict) -> torch.Tensor:
+    """LM loss of the reference transcript (+ end of sequence) after the prompt."""
+    start = tokenizer(prompt(evidence[row["clip_id"]], row["candidates"], "Transcript:")).input_ids
+    target = tokenizer(" " + row["reference"], add_special_tokens=False).input_ids + [tokenizer.eos_token_id]
+    logits = model(input_ids=torch.tensor([start + target]).cuda()).logits[0, len(start) - 1:-1].float()
+    return torch.nn.functional.cross_entropy(logits, torch.tensor(target).cuda())
+
+
+def generate(model, tokenizer, row: dict, evidence: dict) -> list[str]:
+    ids = tokenizer(prompt(evidence[row["clip_id"]], row["candidates"], "Transcript:"),
+                    return_tensors="pt").input_ids.cuda()
+    out = model.generate(input_ids=ids, max_new_tokens=64, do_sample=False, use_cache=True,
+                         eos_token_id=tokenizer.eos_token_id, pad_token_id=tokenizer.eos_token_id)
+    return words(tokenizer.decode(out[0, ids.shape[1]:], skip_special_tokens=True).split("\n")[0])
+
+
+def distance_scores(candidates: list[dict], generations: list[list[str]]) -> list[float]:
+    """Per candidate: minus its mean word edit distance to the generated sentences."""
+    return [-sum(edit_distance(c["text"].split(), g) for g in generations) / len(generations) for c in candidates]
 
 
 def permuted(row: dict, order: list[int]) -> dict:
@@ -73,16 +104,66 @@ def target_loss(log_probs: torch.Tensor, row: dict) -> torch.Tensor:
 
 
 @torch.no_grad()
-def score(model, tokenizer, letters, rows: list[dict], evidence: dict, permutations: int) -> list[list[float]]:
-    """permutations 1: the lists' own order; more: that order plus random ones, averaged (position debiasing)."""
+def score(model, tokenizer, letters, rows: list[dict], evidence: dict, permutations: int,
+          generative: bool = False) -> tuple[list[list[float]], list[str]]:
+    """Per-candidate scores, and with ``generative`` the sentence written for the lists' own order.
+
+    permutations 1: the lists' own order; more: that order plus random ones, averaged (position debiasing)."""
     model.eval()
     rng = random.Random(1)
-    result = []
+    result, texts = [], []
     for row in rows:
         n = len(row["candidates"])
         orders = [list(range(n))] + [rng.sample(range(n), n) for _ in range(permutations - 1)]
-        result.append(averaged(model, tokenizer, letters, row, evidence, orders))
-    return result
+        if generative:
+            generations = [generate(model, tokenizer, permuted(row, order), evidence) for order in orders]
+            result.append(distance_scores(row["candidates"], generations))
+            texts.append(" ".join(generations[0]))
+        else:
+            result.append(averaged(model, tokenizer, letters, row, evidence, orders))
+    return result, texts
+
+
+def combine(args, holdout: list[dict], test: list[dict]) -> None:
+    """Fit one weight per group of saved run scores on the held-out clips; report test once."""
+    groups = []
+    for group in args.combine:
+        tables = [{(r["split"], r["clip_id"]): r["scores"] for r in map(json.loads, (Path(d) / "scores.jsonl").open())}
+                  for d in group.split(",")]
+        groups.append(lambda split, clip, tables=tables: np.mean([t[split, clip] for t in tables], axis=0))
+    grid = np.array(list(itertools.product(WEIGHTS[:-1], repeat=len(groups))))
+
+    def chosen(split: str, rows: list[dict]) -> np.ndarray:  # [clips, grid points] -> candidate index
+        out = []
+        for r in rows:
+            base = np.array([c["score"] for c in r["candidates"]])
+            features = np.stack([g(split, r["clip_id"]) for g in groups])
+            out.append(np.argmax(base[None] + grid @ features, axis=1))  # first max: reranker order on ties
+        return np.array(out)
+
+    errors = lambda rows, idx: sum(r["candidates"][i]["errors"] for r, i in zip(rows, idx))
+    held = chosen("holdout", holdout)
+    totals = [errors(holdout, held[:, k]) for k in range(len(grid))]
+    best = int(np.argmin(totals))
+    picked = chosen("test", test)[:, best].tolist()
+    result = {"groups": args.combine, "weights": grid[best].tolist(),
+              "holdout_wer": totals[best] / sum(len(r["reference"].split()) for r in holdout),
+              "test_reranker": wer(test, [0] * len(test)), "test_combined": wer(test, picked),
+              "combined_vs_reranker": compare(test, picked, [0] * len(test))}
+    LOGGER.info("combine %s: weights %s, holdout %.2f%%, test %.2f%% vs reranker %.2f%% %s", args.combine,
+                result["weights"], 100 * result["holdout_wer"], 100 * result["test_combined"],
+                100 * result["test_reranker"], result["combined_vs_reranker"])
+    if args.baseline:
+        old = {(r := json.loads(line))["clip_id"]: r["text"].split() for line in args.baseline.open()}
+        clips = [{"reference": r["reference"].split()} for r in test]
+        result["vs_baseline"] = pooled.compare(clips, [r["candidates"][i]["text"].split() for r, i in zip(test, picked)],
+                                               [old[r["clip_id"]] for r in test])
+        LOGGER.info("vs %s: %s", args.baseline, result["vs_baseline"])
+    with (args.output / "test-chooser.jsonl").open("w") as handle:
+        for row, i in zip(test, picked):
+            handle.write(json.dumps({"clip_id": row["clip_id"], "reference": row["reference"],
+                                     "text": row["candidates"][i]["text"]}) + "\n")
+    (args.output / "metrics.json").write_text(json.dumps(result, indent=2) + "\n")
 
 
 def picks(rows: list[dict], chooser: list[list[float]], weight: float) -> list[int]:
@@ -111,6 +192,7 @@ def self_check() -> None:
     good, bad = torch.tensor([-0.1, -3.0, -3.0]), torch.tensor([-3.0, -0.1, -3.0])
     assert target_loss(good, row) < target_loss(bad, row)
     assert permuted(row, [2, 0, 1])["candidates"][0]["text"] == "a c"
+    assert distance_scores(row["candidates"], [["a", "c"], ["a"]]) == [-1.0, -0.5, -0.5]
 
 
 def main() -> None:
@@ -126,6 +208,10 @@ def main() -> None:
     parser.add_argument("--shuffle", action="store_true", help="train on randomly ordered candidates and skip "
                         "lists whose candidates all tie (no signal)")
     parser.add_argument("--permutations", type=int, default=1, help="test-time candidate orders to average")
+    parser.add_argument("--generate", action="store_true", help="train to write the transcript; see module doc")
+    parser.add_argument("--seed", type=int, default=0, help="LoRA init, training order and training shuffles")
+    parser.add_argument("--combine", nargs="+", metavar="DIR[,DIR]", help="CPU only; see module doc")
+    parser.add_argument("--baseline", type=Path, help="--combine: earlier test-chooser.jsonl to compare with")
     parser.add_argument("--max-minutes", type=float, default=300.0, help="training time cap; evaluation follows")
     parser.add_argument("--output", type=Path, required=True)
     args = parser.parse_args()
@@ -138,8 +224,13 @@ def main() -> None:
     seamless = [r for r in rows if r["split"] != "test"]
     random.Random(0).shuffle(seamless)
     holdout, train = seamless[:args.holdout], seamless[args.holdout:][:args.limit]
-    if args.shuffle:
+    if args.shuffle and not args.generate:
         train = [r for r in train if len({c["errors"] for c in r["candidates"]}) > 1]
+    if args.seed:
+        random.Random(args.seed).shuffle(train)
+    if args.combine:
+        combine(args, holdout, test)
+        return
     LOGGER.info("train %d, holdout %d, test %d; test oracle@10 %.2f%%, reranker %.2f%%", len(train), len(holdout),
                 len(test), 100 * wer(test, [min(range(len(r["candidates"])), key=lambda i: r["candidates"][i]["errors"])
                                             for r in test]), 100 * wer(test, [0] * len(test)))
@@ -155,24 +246,35 @@ def main() -> None:
             LOGGER.info("loaded trained adapter; evaluating only")
             trained = {}
         else:
-            model = get_peft_model(model, LoraConfig(task_type="CAUSAL_LM", r=16, lora_alpha=32, lora_dropout=0.05,
-                                                     bias="none", target_modules=LORA_TARGETS))
+            partial, first = args.output / "adapter-partial", 0
+            torch.manual_seed(args.seed)
+            if (partial / "examples").exists():  # killed mid-training: continue (fresh optimiser state)
+                model = PeftModel.from_pretrained(model, partial, is_trainable=True).cuda()
+                first = int((partial / "examples").read_text())
+                LOGGER.info("resuming after %d examples", first)
+            else:
+                model = get_peft_model(model, LoraConfig(task_type="CAUSAL_LM", r=16, lora_alpha=32,
+                                                         lora_dropout=0.05, bias="none",
+                                                         target_modules=LORA_TARGETS))
             model.config.use_cache = False
             model.gradient_checkpointing_enable()
             model.enable_input_require_grads()
             optimiser = torch.optim.AdamW([p for p in model.parameters() if p.requires_grad], lr=args.learning_rate)
             steps = int(len(train) * args.epochs)
             schedule = torch.optim.lr_scheduler.LambdaLR(  # 5% warmup, then linear decay
-                optimiser, lambda s: min(1.0, (s + 1) / max(1, steps // (20 * args.accumulation)))
-                * max(0.0, 1 - s * args.accumulation / steps))
+                optimiser, lambda s: min(1.0, (s + first // args.accumulation + 1)
+                                         / max(1, steps // (20 * args.accumulation)))
+                * max(0.0, 1 - (s * args.accumulation + first) / steps))
             started, running = time.monotonic(), []
             model.train()
-            for step in range(steps):
+            step = first - 1
+            for step in range(first, steps):
                 row = train[step % len(train)]
                 if args.shuffle:
-                    row = permuted(row, random.Random(step).sample(range(len(row["candidates"])),
-                                                                   len(row["candidates"])))
-                loss = target_loss(letter_log_probs(model, tokenizer, letters, [row], evidence), row)
+                    row = permuted(row, random.Random(args.seed * 1_000_003 + step).sample(
+                        range(len(row["candidates"])), len(row["candidates"])))
+                loss = (generation_loss(model, tokenizer, row, evidence) if args.generate else
+                        target_loss(letter_log_probs(model, tokenizer, letters, [row], evidence), row))
                 (loss / args.accumulation).backward()
                 running.append(float(loss))
                 if (step + 1) % args.accumulation == 0:
@@ -185,14 +287,32 @@ def main() -> None:
                                 (time.monotonic() - started) / 60)
                     running = []
                 if (step + 1) % 2000 == 0:  # a reboot or freeze then costs at most 2,000 examples of work
-                    model.save_pretrained(args.output / "adapter-partial")
-                    (args.output / "adapter-partial" / "examples").write_text(str(step + 1))
+                    saving = args.output / "adapter-saving"  # written aside, so a kill mid-save keeps the old one
+                    model.save_pretrained(saving)
+                    (saving / "examples").write_text(str(step + 1))
+                    shutil.rmtree(partial, ignore_errors=True)
+                    saving.rename(partial)
                 if time.monotonic() - started > 60 * args.max_minutes:
                     LOGGER.warning("time cap after %d/%d examples", step + 1, steps)
                     break
             model.save_pretrained(args.output / "adapter")
             trained = {"examples_trained": step + 1, "examples_planned": steps}
-        held, tested = (score(model, tokenizer, letters, part, evidence, args.permutations) for part in (holdout, test))
+        (held, held_text), (tested, tested_text) = (
+            score(model, tokenizer, letters, part, evidence, args.permutations, args.generate)
+            for part in (holdout, test))
+    with (args.output / "scores.jsonl").open("w") as handle:  # read by --combine
+        for split, part, values in (("holdout", holdout, held), ("test", test, tested)):
+            for row, value in zip(part, values):
+                handle.write(json.dumps({"split": split, "clip_id": row["clip_id"], "scores": value}) + "\n")
+    if args.generate:
+        free = lambda part, texts: sum(edit_distance(r["reference"].split(), t.split()) for r, t in zip(part, texts)) \
+            / sum(len(r["reference"].split()) for r in part)
+        trained |= {"holdout_free_generation": free(holdout, held_text), "test_free_generation": free(test, tested_text)}
+        LOGGER.info("free generation: holdout %.2f%%, test %.2f%%", 100 * trained["holdout_free_generation"],
+                    100 * trained["test_free_generation"])
+        (args.output / "test-generated.jsonl").write_text("".join(
+            json.dumps({"clip_id": r["clip_id"], "reference": r["reference"], "text": t}) + "\n"
+            for r, t in zip(test, tested_text)))
     fits = {w: wer(holdout, picks(holdout, held, w)) for w in WEIGHTS}
     weight = min(WEIGHTS, key=lambda w: (fits[w], w))
     reranker = [0] * len(test)
