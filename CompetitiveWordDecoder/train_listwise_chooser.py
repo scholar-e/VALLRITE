@@ -141,6 +141,10 @@ def score(model, tokenizer, letters, rows: list[dict], evidence: dict, permutati
 def combine(args, holdout: list[dict], test: list[dict]) -> None:
     """Fit one weight per group of saved run scores on the held-out clips; report test once."""
     groups = []
+    listed = {r["clip_id"]: {c["text"] for c in r["candidates"]} for r in test}
+    for directory in ",".join(args.combine).split(","):  # scores are keyed by clip only: refuse other lists
+        for r in map(json.loads, (Path(directory) / "test-chooser.jsonl").open()):
+            assert r["text"] in listed.get(r["clip_id"], {r["text"]}), f"{directory} was not scored on {args.lists}"
     for group in args.combine:
         tables = [{(r["split"], r["clip_id"]): r["scores"] for r in map(json.loads, (Path(d) / "scores.jsonl").open())}
                   for d in group.split(",")]
@@ -262,10 +266,15 @@ def main() -> None:
         if (args.output / "adapter").exists():
             model = PeftModel.from_pretrained(model, args.output / "adapter").cuda()
             LOGGER.info("loaded trained adapter; evaluating only")
-            trained = {}
+            old = args.output / "metrics.json"  # keep the record of a time-capped run
+            trained = {k: v for k, v in json.loads(old.read_text()).items()
+                       if k.startswith("examples_")} if old.exists() else {}
         else:
             partial, first = args.output / "adapter-partial", 0
             torch.manual_seed(args.seed)
+            assert 2000 % args.accumulation == 0, "saves every 2,000 examples must fall on an optimiser step"
+            if (args.output / "adapter-saving" / "examples").exists() and not partial.exists():
+                (args.output / "adapter-saving").rename(partial)  # killed between the two renames of a save
             if (partial / "examples").exists():  # killed mid-training: continue (fresh optimiser state)
                 model = PeftModel.from_pretrained(model, partial, is_trainable=True).cuda()
                 first = int((partial / "examples").read_text())
@@ -295,7 +304,7 @@ def main() -> None:
                         target_loss(letter_log_probs(model, tokenizer, letters, [row], evidence), row))
                 (loss / args.accumulation).backward()
                 running.append(float(loss))
-                if (step + 1) % args.accumulation == 0:
+                if (step + 1) % args.accumulation == 0 or step + 1 == steps:  # the tail too
                     torch.nn.utils.clip_grad_norm_(model.parameters(), 1.0)
                     optimiser.step()
                     schedule.step()

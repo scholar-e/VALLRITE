@@ -614,3 +614,26 @@ both seeds + generator (holdout 41.01%, test 28.88%). Fair statement: one choose
 reranker, same direction in three independent runs; the clean, unselected number is the reranker's 28.73%. All
 reported numbers were recomputed independently from the saved files by three reviewers and match exactly; no route
 for test data into any fitted value was found.
+
+### Diagnosis of the selection gap + richer chooser prompt, 2026-12-16
+
+Gap between the 28.23% pick and the top-10 best (20.79%), 7.4 points: 6.1 from picks only 1-2 words worse than the
+best candidate; references of <= 10 words carry 6.0; 633 clips have a perfect top-10 candidate, 472 are picked.
+Three independent analyses of the saved lists agree the phone evidence prefers the wrong candidate in more than
+half of the near-miss clips, and 20 of the 28 error points are on 435 clips with no top-10 candidate even 75% right.
+
+`--rich` chooser (each candidate line shows its dictionary phones and "N of 6 sources"; same lists, holdout,
+`--shuffle --permutations 4`; `checkpoints/listwise-chooser-rich-20261216`), pre-declared comparison vs 28.23%:
+
+| Test (1,321 clips) | weight | holdout | WER | vs reranker 28.73% (95% CI) | vs 28.23% (95% CI) |
+|---|---|---|---|---|---|
+| rich chooser alone | | 42.95% | 29.88% | +1.15 (worse) | |
+| reranker + rich chooser | 5 | 42.15% | 28.43% | -0.30 (-0.84 to +0.23); 138 / 138 | +0.20 (-0.14 to +0.56) |
+| reranker + mean(letter, rich) | 3 | 41.94% | 28.28% | -0.46 (-0.90 to -0.03) | +0.05 (-0.13 to +0.24) |
+
+A tie, as a cheap pre-check predicted (teacher-forced attention-decoder scores of the candidates' phones added to
+the 28.23% system: 28.23% cross-fitted). Fourth chooser variant at 28.3-28.4%: selection over this pool is closed;
+remaining error is upstream (phone decoder: best top-path PER 23.7% vs 19.6% for Auto-AVSR words mapped to phones on
+the same features). Trainer fixes from the review: `--combine` refuses runs not scored on the given lists, the last
+partial accumulation step is applied, a save interrupted between renames is recovered, eval-only reruns keep the
+trained/planned counts.
