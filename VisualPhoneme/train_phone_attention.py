@@ -6,6 +6,11 @@ Trained with ``ctc_weight`` CTC + the rest attention cross-entropy (teacher forc
 selected on test-select by greedy attention PER. At the end a joint CTC/attention beam search (CTC
 prefix scores keep the decoder from inventing or dropping phones) writes 20-best
 ``phone-hypotheses.jsonl`` for both test halves, in the format the word-decoder pipeline reads.
+
+``--init-autoavsr`` swaps the small decoder for Auto-AVSR's own 6x768 attention decoder (its self-attention,
+cross-attention and feed-forward weights; new phone embedding and output layer), attending to the cached encoder
+output it was trained on; head C is frozen and only supplies the CTC scores. ``--select-split`` selects
+checkpoints on another cached split (held-out Seamless clips) instead of test-select.
 """
 import argparse
 import json
@@ -22,6 +27,7 @@ from torch.nn import functional as F
 
 from VisualPhoneme.data import PHONEMES
 from VisualPhoneme.evaluate_autoavsr_ctc import edit_counts
+from VisualPhoneme.autoavsr_decoding import AutoAvsrDecoder, PositionalEncoding, load_autoavsr_joint
 from VisualPhoneme.atomic_io import atomic_save, atomic_write_text
 from VisualPhoneme.thermal import ThermalGuard
 from VisualPhoneme.train_autoavsr_phone_head import (CLASSES, PhoneHead, Split, append_extra, build_head, greedy_phones,
@@ -40,9 +46,17 @@ def positions(length: int, width: int, device) -> torch.Tensor:
 
 
 class PhoneAttention(nn.Module):
-    def __init__(self, head: PhoneHead, layers: int = 4, dropout: float = 0.1):
+    def __init__(self, head: PhoneHead, layers: int = 4, dropout: float = 0.1, wide: AutoAvsrDecoder | None = None):
         super().__init__()
         self.head = head
+        self.wide = wide
+        if wide is not None:  # Auto-AVSR's decoder layers, phone-sized ends
+            width = wide.after_norm.normalized_shape[0]
+            wide.embed = nn.Sequential(nn.Embedding(CLASSES + 1, width, padding_idx=0), PositionalEncoding(width),
+                                       nn.Dropout(dropout))
+            wide.output_layer = nn.Linear(width, CLASSES + 1)
+            head.requires_grad_(False)
+            return
         width = head.project.out_features
         self.embed = nn.Embedding(CLASSES + 1, width, padding_idx=0)
         self.decoder = nn.TransformerDecoder(nn.TransformerDecoderLayer(
@@ -55,10 +69,18 @@ class PhoneAttention(nn.Module):
         hidden = self.head.hidden(features, lengths)
         ctc = self.head.linear(hidden).reshape(features.shape[0], -1, self.head.classes).log_softmax(-1)
         padding = torch.arange(hidden.shape[1], device=hidden.device)[None] >= lengths.to(hidden.device)[:, None]
+        if self.wide is not None:
+            return ctc, features, padding  # the encoder output this decoder was trained to attend to
         return ctc, hidden + positions(hidden.shape[1], hidden.shape[2], hidden.device), padding
 
     def decode(self, tokens: torch.Tensor, memory: torch.Tensor, padding: torch.Tensor) -> torch.Tensor:
         """Teacher-forced tokens [batch, steps] -> next-phone logits [batch, steps, CLASSES+1]."""
+        if self.wide is not None:
+            causal = torch.ones(tokens.shape[1], tokens.shape[1], dtype=torch.bool, device=tokens.device).tril()[None]
+            x = self.wide.embed(tokens)
+            for layer in self.wide.decoders:
+                x = layer(x, causal, memory, ~padding[:, None, :])
+            return self.wide.output_layer(self.wide.after_norm(x))
         x = self.embed(tokens) + positions(tokens.shape[1], memory.shape[2], tokens.device)
         causal = nn.Transformer.generate_square_subsequent_mask(tokens.shape[1], device=tokens.device)
         x = self.decoder(x, memory, tgt_mask=causal, tgt_is_causal=True, memory_key_padding_mask=padding)
@@ -217,6 +239,10 @@ def main() -> None:
                         help="extra cached-feature splits mixed uniformly into training (e.g. LRS3 pretrain)")
     parser.add_argument("--resume", type=Path, help="start from this best.pt (fresh optimizer and schedule)")
     parser.add_argument("--patience", type=int, default=0, help="stop after N evaluations without improvement (0: off)")
+    parser.add_argument("--init-autoavsr", type=Path, help="Auto-AVSR model.pth: warm-start from its decoder")
+    parser.add_argument("--reused-rate", type=float, default=0.1, help="learning-rate factor of the transferred layers")
+    parser.add_argument("--select-split", nargs=2, metavar=("DIR", "ROWS"),
+                        help="select checkpoints on cached split DIR rows ROWS (python slice), not test-select")
     parser.add_argument("--export-only", action="store_true", help="skip training; export from OUTPUT/best.pt")
     parser.add_argument("--export-split", nargs=3, metavar=("NAME", "DIR", "ROWS"),
                         help="export cached split DIR rows ROWS (python slice) to OUTPUT/NAME instead of the test halves")
@@ -236,13 +262,18 @@ def main() -> None:
     generator = np.random.default_rng(args.seed)
     device = torch.device("cuda")
     test = Split(args.features / "test", device)
-    half = len(test.rows) // 2
+    half = len(test.rows) // 2  # "selection" below is test-select unless --select-split
     selection, report = list(range(half)), list(range(half, len(test.rows)))
     head_checkpoint = torch.load(args.head, map_location="cpu", weights_only=True)
     head_config = head_checkpoint["config"]
     head = build_head(head_config, test.features.shape[-1])
     head.load_state_dict(head_checkpoint["head"])
-    model = PhoneAttention(head, args.decoder_layers, head_config["dropout"]).to(device)
+    wide = load_autoavsr_joint(args.init_autoavsr)[1] if args.init_autoavsr else None
+    model = PhoneAttention(head, args.decoder_layers, head_config["dropout"], wide).to(device)
+    chosen = test
+    if args.select_split:
+        chosen = Split(Path(args.select_split[0]), device)
+        selection = list(range(len(chosen.rows)))[slice(*(int(p) if p else None for p in args.select_split[1].split(":")))]
     if args.resume:
         model.load_state_dict(torch.load(args.resume, map_location="cpu", weights_only=True)["model"])
     config = {**{k: str(v) if isinstance(v, Path) else [str(p) for p in v] if k == "extra_train" else v
@@ -253,7 +284,10 @@ def main() -> None:
         atomic_write_text(args.output / "config.json", json.dumps(config, indent=2) + "\n")
         train = Split(args.features / "train", device)
         LOGGER.info("extra training clips: %d", len(append_extra(train, args.extra_train, 0)[0]))
-        optimizer = torch.optim.AdamW(model.parameters(), lr=args.learning_rate, weight_decay=args.weight_decay)
+        reused = [p for p in (wide.decoders.parameters() if wide else [])]  # transferred layers
+        fresh = [p for p in model.parameters() if p.requires_grad and all(p is not q for q in reused)]
+        optimizer = torch.optim.AdamW([{"params": fresh}, {"params": reused, "lr": args.learning_rate * args.reused_rate}],
+                                      lr=args.learning_rate, weight_decay=args.weight_decay)
         warmup = max(1, args.steps // 20)
         scheduler = torch.optim.lr_scheduler.LambdaLR(optimizer, lambda step: min(
             (step + 1) / warmup, 0.5 * (1 + math.cos(math.pi * min(step, args.steps) / args.steps))))
@@ -262,11 +296,11 @@ def main() -> None:
         with ThermalGuard(args.output, True):
             if args.resume:
                 # The resumed model is the baseline: best.pt is replaced only by a better step.
-                best = {"step": 0, "test_select": evaluate(model, test, selection), "seconds": 0.0}
+                best = {"step": 0, "selection": evaluate(model, chosen, selection), "seconds": 0.0}
                 history.append(best)
-                LOGGER.info("resumed model: test-select attention greedy PER %.2f%%, CTC greedy PER %.2f%%",
-                            100 * best["test_select"]["attention_greedy_per"],
-                            100 * best["test_select"]["ctc_greedy_per"])
+                LOGGER.info("resumed model: selection attention greedy PER %.2f%%, CTC greedy PER %.2f%%",
+                            100 * best["selection"]["attention_greedy_per"],
+                            100 * best["selection"]["ctc_greedy_per"])
             for step in range(1, args.steps + 1):
                 if stopping or (args.output / "PAUSE").exists() or time.monotonic() - started > args.max_minutes * 60:
                     LOGGER.warning("Stopped at step %d before the planned %d; run is incomplete", step - 1, args.steps)
@@ -281,22 +315,23 @@ def main() -> None:
                 logits = model.decode(inputs, memory, padding)
                 attention = F.cross_entropy(logits.transpose(1, 2), labels, ignore_index=-100,
                                             label_smoothing=args.label_smoothing)
-                loss = (args.ctc_weight * ctc_loss(ctc.transpose(0, 1), targets, lengths, target_lengths)
-                        + (1 - args.ctc_weight) * attention)
+                loss = attention if wide else (  # the frozen head's CTC has nothing to learn
+                    args.ctc_weight * ctc_loss(ctc.transpose(0, 1), targets, lengths, target_lengths)
+                    + (1 - args.ctc_weight) * attention)
                 optimizer.zero_grad(set_to_none=True)
                 loss.backward()
                 nn.utils.clip_grad_norm_(model.parameters(), 5.0)
                 optimizer.step()
                 scheduler.step()
                 if step % args.eval_every == 0 or step == args.steps:
-                    selected = evaluate(model, test, selection)
+                    selected = evaluate(model, chosen, selection)
                     record = {"step": step, "loss": loss.item(), "attention_loss": attention.item(),
-                              "test_select": selected, "seconds": time.monotonic() - started}
+                              "selection": selected, "seconds": time.monotonic() - started}
                     history.append(record)
-                    LOGGER.info("step %d loss %.3f test-select attention greedy PER %.2f%%, CTC greedy PER %.2f%%",
+                    LOGGER.info("step %d loss %.3f selection attention greedy PER %.2f%%, CTC greedy PER %.2f%%",
                                 step, loss.item(), 100 * selected["attention_greedy_per"],
                                 100 * selected["ctc_greedy_per"])
-                    if best is None or selected["attention_greedy_per"] < best["test_select"]["attention_greedy_per"]:
+                    if best is None or selected["attention_greedy_per"] < best["selection"]["attention_greedy_per"]:
                         best = record
                         atomic_save({"model": model.state_dict(), "step": step, "config": config},
                                     args.output / "best.pt")
