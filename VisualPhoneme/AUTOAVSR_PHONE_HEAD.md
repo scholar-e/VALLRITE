@@ -560,3 +560,24 @@ adapter (no retraining) scores the PLL reranker's top-10 lists; one weight (rera
 is fitted on the same 400 held-out Seamless clips (verified identical, never trained on): w = 5, holdout 44.13% ->
 42.01%. Test: chooser alone 29.50% (+0.59, worse: it was trained on the old list order); **combined 28.50%**, -0.42
 vs 28.92% (CI -0.88 to +0.04; 115 / 102). Points the right way but the interval includes zero: not a confirmed gain.
+
+### Second masked LM + position-debiased chooser, 2026-12-15
+
+BERT-large uncased (whole-word masking) PLL added as a second both-sides score (reranker now 39 features; CV picks
+MLP 16, L2 1e-4; Seamless CV 43.84% vs 43.99% with RoBERTa only). Test 28.73%, -0.18 vs 28.92% (CI -0.49 to
++0.10): small, not confirmed alone. Its lists (chosen by Seamless CV, not test) feed a retrained chooser:
+candidates shuffled in training (no position information), all-tie lists skipped (9,007 of 9,516 kept), and test
+scores averaged over 4 candidate orders (`--shuffle --permutations 4`; `checkpoints/listwise-chooser-shuffle-20261215`).
+Mixing weight fitted on the same 400 held-out Seamless clips: w = 3 (holdout 43.61% -> 42.01%).
+
+| Test (1,321 clips) | WER | vs | difference (95% CI) | better / worse |
+|---|---|---|---|---|
+| RoBERTa+BERT reranker | 28.73% | 28.92% | -0.18 (-0.49 to +0.10) | 51 / 39 |
+| shuffled chooser alone | 30.44% | 28.73% | +1.70 (worse) | 199 / 335 |
+| reranker + 3 x shuffled chooser | **28.23%** | 28.73% | -0.51 (-0.95 to -0.05) | 117 / 99 |
+| | | 28.92% | -0.69 (-1.17 to -0.22) | 138 / 103 |
+| | | 29.33% | -1.11 (-1.63 to -0.59) | 169 / 113 |
+
+New best, confirmed against every earlier system. Without position cues the chooser alone is weak, but its
+log-probs carry evidence the score features lack, and the combination is significant where the unshuffled
+chooser's (28.50%) was not. The day took the clean test number from 29.66% to 28.23%, with no weights fitted on test.
