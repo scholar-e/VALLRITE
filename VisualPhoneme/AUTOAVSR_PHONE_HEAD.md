@@ -554,3 +554,9 @@ picks the model, scored once on all 1,321 test clips.
 New best, and the first gain from a new kind of evidence rather than a new combiner: against the six-weight grid it
 is -0.74 (CI -1.06 to -0.45). A left-to-right 35B score did not help (2026-12-01); a 355M model that reads both
 sides does. `checkpoints/seamless-reranker-pll-20261215`.
+
+Chooser combined with the PLL reranker (2026-12-15, `checkpoints/listwise-chooser-pll-20261215`): the same chooser
+adapter (no retraining) scores the PLL reranker's top-10 lists; one weight (reranker score + w x chooser log prob)
+is fitted on the same 400 held-out Seamless clips (verified identical, never trained on): w = 5, holdout 44.13% ->
+42.01%. Test: chooser alone 29.50% (+0.59, worse: it was trained on the old list order); **combined 28.50%**, -0.42
+vs 28.92% (CI -0.88 to +0.04; 115 / 102). Points the right way but the interval includes zero: not a confirmed gain.
