@@ -581,3 +581,27 @@ Mixing weight fitted on the same 400 held-out Seamless clips: w = 3 (holdout 43.
 New best, confirmed against every earlier system. Without position cues the chooser alone is weak, but its
 log-probs carry evidence the score features lack, and the combination is significant where the unshuffled
 chooser's (28.50%) was not. The day took the clean test number from 29.66% to 28.23%, with no weights fitted on test.
+
+### Second chooser seed + sentence-writing chooser, 2026-12-16
+
+Two more 9B LoRAs on the same lists and the same 400-clip holdout: a second seed of the shuffled letter chooser
+(`checkpoints/listwise-chooser-shuffle-seed2-20261216`) and a generative chooser (`--generate`,
+`checkpoints/listwise-generator-20261216`) that writes the transcript from the same prompt; each candidate is scored
+by minus its mean word distance to the sentences generated over 3 candidate orders. Mixes use `--combine`
+(weights fitted on the holdout only). All compared with the 28.23% system.
+
+| Test (1,321 clips) | weight(s) | holdout | WER | vs 28.23% (95% CI) | better / worse |
+|---|---|---|---|---|---|
+| reranker + seed-2 chooser | 3 | 42.01% | 28.37% | | |
+| reranker + mean of both seeds | 3 | 41.94% | 28.40% | +0.17 (-0.05 to +0.42) | 21 / 23 |
+| generator, free text (no list) | | 42.60% | 31.76% | | |
+| generator's pick alone | | 42.12% | 29.81% | | |
+| reranker + generator | 3 | 41.28% | 28.31% | | |
+| reranker + seed 1 + generator | 10, 5 | 41.25% | 28.96% | +0.73 (+0.25 to +1.21) | 94 / 150 |
+| reranker + both seeds + generator (pre-declared) | 10, 5 | 41.01% | 28.88% | +0.65 (+0.17 to +1.13) | 97 / 148 |
+
+Nothing beats 28.23%. Seed averaging is a tie (the two seeds mostly agree; 44 clips change). The generator is the
+better single chooser (29.81% vs 30.44% / 30.23% alone) and matches the letter chooser when mixed on its own (28.31%),
+but the two-weight mixes pick large weights (10, 5) on the 400-clip holdout, improve the holdout (42.01% -> 41.01%)
+and get significantly worse on test: the holdout is too small (and Seamless too unlike LRS3) to fit two chooser
+weights. 28.23% stays the best clean number; the chooser family looks saturated at about 28.2-28.4%.
