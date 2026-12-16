@@ -637,3 +637,26 @@ remaining error is upstream (phone decoder: best top-path PER 23.7% vs 19.6% for
 the same features). Trainer fixes from the review: `--combine` refuses runs not scored on the given lists, the last
 partial accumulation step is applied, a save interrupted between renames is recovered, eval-only reruns keep the
 trained/planned counts.
+
+### Phone decoder warm-started from Auto-AVSR's 6x768 decoder, 2026-12-16
+
+`train_phone_attention.py --init-autoavsr`: Auto-AVSR's own attention decoder (self-/cross-attention and
+feed-forward weights kept; new phone embedding and output layer), attending to the cached encoder output it was
+trained on; head C (pretrain-all) frozen, supplying only CTC scores for the joint beam. Same training data as the
+current decoders (trainval + 274k pretrain), 20,000 steps (38 min). Checkpoints selected on 500 held-out Seamless
+clips (`--select-split`), not test-select. Transferred-layer rate chosen on 300 Seamless clips in 2,000-step runs:
+greedy PER 55% at 0.1x, 47% at 0.3x, 41% at 1x -> 1x. `checkpoints/phone-attention-warm-autoavsr-20261216`.
+
+Pre-declared gate: joint-beam PER on Seamless b1a (2,535 clips) at least 1.0 point below the pretrain-all 4x512
+decoder's 35.98%.
+
+| Joint beam | Seamless b1a PER | oracle@5 | oracle@20 | test-select PER | test-report PER |
+|---|---|---|---|---|---|
+| 4x512 from scratch (pretrain-all) | 35.98% | 30.12% | 25.96% | 24.25% | 23.05% |
+| 6x768 warm-started | 35.45% | 29.65% | 25.62% | 24.22% | 23.47% |
+
+Gate missed (-0.53, needed -1.0); no 9B work follows. The test columns were read once afterwards as a diagnostic
+and agree: a tie on LRS3. Selection PER plateaued from step 6,000 (37.9% -> 37.0-38.0%) while training loss kept
+falling, the same memorisation pattern as the small decoders. The gap to Auto-AVSR words mapped to phones (19.6% PER)
+is therefore not decoder size or initialisation; what remains different is the target (word pieces from 3,400 h of
+training vs phones from 266 h + pseudo-labels) and the training data.
