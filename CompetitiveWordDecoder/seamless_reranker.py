@@ -139,7 +139,8 @@ def top_list(clip: dict, net: Net, k: int, split: str) -> str:
     order = sorted(range(len(scores)), key=lambda i: (-scores[i], clip["groups"][i]["first_index"]))[:k]
     return json.dumps({"split": split, "clip_id": clip["clip_id"], "reference": " ".join(clip["reference"]),
                        "candidates": [{"text": " ".join(clip["groups"][i]["words"]), "score": scores[i],
-                                       "errors": clip["groups"][i]["errors"]} for i in order]})
+                                       "errors": clip["groups"][i]["errors"],
+                                       "sources": clip["groups"][i]["sources"]} for i in order]})
 
 
 def wer(clips: list[dict], picks: list[list[str]]) -> float:

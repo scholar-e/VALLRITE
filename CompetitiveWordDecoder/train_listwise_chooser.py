@@ -13,8 +13,11 @@ score is then minus its word edit distance to the generated sentence (averaged o
 free generation is reported too. ``--combine`` (CPU only) mixes saved scores of several runs: each argument is a
 comma-separated group of run directories whose scores are averaged (e.g. seeds), and one weight per group is
 fitted on the held-out clips. A killed training run resumes from its last 2,000-example save.
+``--rich`` adds each candidate's own evidence to its line: its dictionary phones (to compare with the phone
+hypotheses directly) and how many of the six candidate sources produced it.
 """
 import argparse
+import functools
 import itertools
 import json
 import logging
@@ -32,11 +35,13 @@ from transformers import AutoModelForCausalLM, AutoTokenizer
 from CompetitiveWordDecoder import pooled_rescoring as pooled
 from CompetitiveWordDecoder.train_vallr_clean import LORA_TARGETS, edit_distance
 from PhonemeDecoder.evaluate_qwen_direct import words
+from VisualPhoneme.prepare_lrs3 import transcript_phones
 from VisualPhoneme.thermal import ThermalGuard
 
 LOGGER = logging.getLogger(__name__)
 LETTERS = "ABCDEFGHIJ"
 HYPOTHESES = Path("checkpoints/posterior-headC-pretrainall-20261207/phones20")
+RICH = False  # --rich
 WEIGHTS = (0.0, 0.1, 0.2, 0.3, 0.5, 0.75, 1.0, 1.5, 2.0, 3.0, 5.0, 10.0, 1e6)  # 1e6 = chooser alone
 
 
@@ -46,11 +51,20 @@ def phone_evidence(directory: Path) -> dict[str, list[str]]:
             for path in directory.glob("*/phone-hypotheses.jsonl") for line in path.open()}
 
 
+@functools.cache
+def spoken(text: str) -> str:
+    return " ".join(transcript_phones(text)[0])
+
+
+def line(c: dict) -> str:
+    return f"{c['text']} | {spoken(c['text'])} | {c['sources']} of 6 sources" if RICH else c["text"]
+
+
 def prompt(paths: list[str], candidates: list[dict], ending: str = "Most accurate candidate:") -> str:
     return ("Lip-reading phone hypotheses (ARPAbet, best first):\n"
             + "".join(f"{i + 1}. {p}\n" for i, p in enumerate(paths))
             + "Candidate transcripts:\n"
-            + "".join(f"{LETTERS[i]}. {c['text']}\n" for i, c in enumerate(candidates))
+            + "".join(f"{LETTERS[i]}. {line(c)}\n" for i, c in enumerate(candidates))
             + ending)
 
 
@@ -193,6 +207,7 @@ def self_check() -> None:
     assert target_loss(good, row) < target_loss(bad, row)
     assert permuted(row, [2, 0, 1])["candidates"][0]["text"] == "a c"
     assert distance_scores(row["candidates"], [["a", "c"], ["a"]]) == [-1.0, -0.5, -0.5]
+    assert spoken("go home") == "G OW HH OW M"
 
 
 def main() -> None:
@@ -209,6 +224,7 @@ def main() -> None:
                         "lists whose candidates all tie (no signal)")
     parser.add_argument("--permutations", type=int, default=1, help="test-time candidate orders to average")
     parser.add_argument("--generate", action="store_true", help="train to write the transcript; see module doc")
+    parser.add_argument("--rich", action="store_true", help="per-candidate phones and source count; see module doc")
     parser.add_argument("--seed", type=int, default=0, help="LoRA init, training order and training shuffles")
     parser.add_argument("--combine", nargs="+", metavar="DIR[,DIR]", help="CPU only; see module doc")
     parser.add_argument("--baseline", type=Path, help="--combine: earlier test-chooser.jsonl to compare with")
@@ -216,6 +232,8 @@ def main() -> None:
     parser.add_argument("--output", type=Path, required=True)
     args = parser.parse_args()
     args.output.mkdir(parents=True, exist_ok=True)
+    global RICH
+    RICH = args.rich
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(filename)s:%(lineno)d %(message)s", force=True,
                         handlers=[logging.FileHandler(args.output / "chooser.log"), logging.StreamHandler()])
     rows = [json.loads(line) for line in args.lists.open()]
