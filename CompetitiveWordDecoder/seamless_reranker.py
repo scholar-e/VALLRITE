@@ -41,7 +41,7 @@ SOURCE_NAMES = list(pooled.SOURCES) + list(EXTRA)
 NAMES = ["ctc", "ctc_per_phone", "infeasible", "decoder", "lm", "lm_per_word", "words_count", "unknown", "sources",
          "log_paths", "log_first", "empty", "phone_gap", "abs_phone_gap", "grid", "log_grid_rank", "consensus"] + [
     f"{s}_{kind}" for s in SOURCE_NAMES for kind in ("present", "decoder", "path")]
-MLM = {}  # text -> (pll, tokens) when --mlm is given; adds the two "pll" features
+MLM = []  # per --mlm file: text -> (pll, tokens); each adds two "pll" features
 TOP = 30  # consensus against the grid's top candidates only (pairwise edit distances are the slow part)
 CONFIGS = [(hidden, l2) for hidden in (0, 16, 64) for l2 in (1e-4, 1e-3, 1e-2)]
 
@@ -71,8 +71,8 @@ def clip_features(clip: dict, expected_phones: float) -> torch.Tensor:
         for s in SOURCE_NAMES:  # absent: 0 present and a fixed -30 gap below the source's best
             value = g["by_source"].get(s)
             row += [1.0, value[0] - best[s][0], value[1] - best[s][1]] if value else [0.0, -30.0, -30.0]
-        if MLM:
-            score = lambda h: MLM[" ".join(h["words"])] if h["words"] else (0.0, 0)  # a missing sentence fails loudly
+        for table in MLM:
+            score = lambda h: table[" ".join(h["words"])] if h["words"] else (0.0, 0)  # a missing one fails loudly
             pll, tokens = score(g)
             row += [pll - max(score(h)[0] for h in groups), pll / max(tokens, 1)]
         rows.append(row)
@@ -152,7 +152,7 @@ def main() -> None:
     parser.add_argument("--features", type=Path, default=Path("checkpoints/autoavsr-features-20261102/test"))
     parser.add_argument("--hypotheses", type=Path, default=Path("checkpoints/posterior-headC-20261106/phones20"))
     parser.add_argument("--limit", type=int, help="smoke test: first N clips of each set")
-    parser.add_argument("--mlm", type=Path, help="mlm_sentence_scores.py output: add masked-LM PLL features")
+    parser.add_argument("--mlm", type=Path, nargs="+", default=[], help="mlm_sentence_scores.py output: add masked-LM PLL features")
     parser.add_argument("--baseline", type=Path, help="earlier test-selected.jsonl to compare the test picks with")
     parser.add_argument("--config", help='skip CV and use this configuration, e.g. "hidden=16 l2=0.0001"')
     parser.add_argument("--dump", type=int, metavar="K", help="write lists.jsonl: each clip's top K candidates by "
@@ -163,9 +163,9 @@ def main() -> None:
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(filename)s:%(lineno)d %(message)s", force=True,
                         handlers=[logging.FileHandler(args.output / "reranker.log"), logging.StreamHandler()])
     pooled.SOURCES.update(EXTRA)
-    if args.mlm:
-        MLM.update({(r := json.loads(line))["text"]: (r["pll"], r["tokens"]) for line in args.mlm.open()})
-        NAMES.extend(["pll", "pll_per_token"])
+    for number, path in enumerate(args.mlm):
+        MLM.append({(r := json.loads(line))["text"]: (r["pll"], r["tokens"]) for line in path.open()})
+        NAMES.extend([f"pll{number}", f"pll{number}_per_token"])
     lm = pooled.read_lm([Path(p) for p in LM_FILES])
     posteriors = rescoring.phone_posteriors(args.head, args.features)
     test = featurise(sum((pooled.load_half(h, posteriors, lm)[:args.limit] for h in ("select", "report")), []),

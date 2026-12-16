@@ -52,6 +52,20 @@ def letter_log_probs(model, tokenizer, letters: torch.Tensor, rows: list[dict], 
     return logits[letters[:len(row["candidates"])]].log_softmax(-1)
 
 
+def permuted(row: dict, order: list[int]) -> dict:
+    return row | {"candidates": [row["candidates"][i] for i in order]}
+
+
+def averaged(model, tokenizer, letters, row: dict, evidence: dict, orders: list[list[int]]) -> list[float]:
+    """Mean over candidate orders of each candidate's letter log prob, back in the row's own order."""
+    total = [0.0] * len(row["candidates"])
+    for order in orders:
+        lp = letter_log_probs(model, tokenizer, letters, [permuted(row, order)], evidence).tolist()
+        for slot, i in enumerate(order):
+            total[i] += lp[slot] / len(orders)
+    return total
+
+
 def target_loss(log_probs: torch.Tensor, row: dict) -> torch.Tensor:
     errors = [c["errors"] for c in row["candidates"]]
     best = [i for i, e in enumerate(errors) if e == min(errors)]
@@ -59,9 +73,16 @@ def target_loss(log_probs: torch.Tensor, row: dict) -> torch.Tensor:
 
 
 @torch.no_grad()
-def score(model, tokenizer, letters, rows: list[dict], evidence: dict) -> list[list[float]]:
+def score(model, tokenizer, letters, rows: list[dict], evidence: dict, permutations: int) -> list[list[float]]:
+    """permutations 1: the lists' own order; more: that order plus random ones, averaged (position debiasing)."""
     model.eval()
-    return [letter_log_probs(model, tokenizer, letters, [row], evidence).tolist() for row in rows]
+    rng = random.Random(1)
+    result = []
+    for row in rows:
+        n = len(row["candidates"])
+        orders = [list(range(n))] + [rng.sample(range(n), n) for _ in range(permutations - 1)]
+        result.append(averaged(model, tokenizer, letters, row, evidence, orders))
+    return result
 
 
 def picks(rows: list[dict], chooser: list[list[float]], weight: float) -> list[int]:
@@ -89,6 +110,7 @@ def self_check() -> None:
     assert wer([row], [1]) == 0.5
     good, bad = torch.tensor([-0.1, -3.0, -3.0]), torch.tensor([-3.0, -0.1, -3.0])
     assert target_loss(good, row) < target_loss(bad, row)
+    assert permuted(row, [2, 0, 1])["candidates"][0]["text"] == "a c"
 
 
 def main() -> None:
@@ -101,6 +123,9 @@ def main() -> None:
     parser.add_argument("--accumulation", type=int, default=8)
     parser.add_argument("--holdout", type=int, default=400)
     parser.add_argument("--limit", type=int, help="smoke test: first N training clips and N test clips")
+    parser.add_argument("--shuffle", action="store_true", help="train on randomly ordered candidates and skip "
+                        "lists whose candidates all tie (no signal)")
+    parser.add_argument("--permutations", type=int, default=1, help="test-time candidate orders to average")
     parser.add_argument("--max-minutes", type=float, default=300.0, help="training time cap; evaluation follows")
     parser.add_argument("--output", type=Path, required=True)
     args = parser.parse_args()
@@ -113,6 +138,8 @@ def main() -> None:
     seamless = [r for r in rows if r["split"] != "test"]
     random.Random(0).shuffle(seamless)
     holdout, train = seamless[:args.holdout], seamless[args.holdout:][:args.limit]
+    if args.shuffle:
+        train = [r for r in train if len({c["errors"] for c in r["candidates"]}) > 1]
     LOGGER.info("train %d, holdout %d, test %d; test oracle@10 %.2f%%, reranker %.2f%%", len(train), len(holdout),
                 len(test), 100 * wer(test, [min(range(len(r["candidates"])), key=lambda i: r["candidates"][i]["errors"])
                                             for r in test]), 100 * wer(test, [0] * len(test)))
@@ -142,6 +169,9 @@ def main() -> None:
             model.train()
             for step in range(steps):
                 row = train[step % len(train)]
+                if args.shuffle:
+                    row = permuted(row, random.Random(step).sample(range(len(row["candidates"])),
+                                                                   len(row["candidates"])))
                 loss = target_loss(letter_log_probs(model, tokenizer, letters, [row], evidence), row)
                 (loss / args.accumulation).backward()
                 running.append(float(loss))
@@ -162,7 +192,7 @@ def main() -> None:
                     break
             model.save_pretrained(args.output / "adapter")
             trained = {"examples_trained": step + 1, "examples_planned": steps}
-        held, tested = (score(model, tokenizer, letters, part, evidence) for part in (holdout, test))
+        held, tested = (score(model, tokenizer, letters, part, evidence, args.permutations) for part in (holdout, test))
     fits = {w: wer(holdout, picks(holdout, held, w)) for w in WEIGHTS}
     weight = min(WEIGHTS, key=lambda w: (fits[w], w))
     reranker = [0] * len(test)
