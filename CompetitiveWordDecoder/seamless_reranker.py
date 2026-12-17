@@ -13,6 +13,7 @@ import logging
 import math
 from pathlib import Path
 
+import numpy as np
 import torch
 from torch import nn
 
@@ -21,6 +22,8 @@ from CompetitiveWordDecoder import pooled_rescoring as pooled
 from CompetitiveWordDecoder import posterior_rescoring as rescoring
 from CompetitiveWordDecoder.train_vallr_clean import edit_distance
 from VisualPhoneme.blank_losses import expected_phone_count
+from VisualPhoneme.data import PHONE_TO_ID
+from VisualPhoneme.prepare_lrs3 import transcript_phones
 
 LOGGER = logging.getLogger(__name__)
 P = "checkpoints/decoder-qwen9b-headC-pretrainall-20261207-pipeline"
@@ -42,8 +45,35 @@ NAMES = ["ctc", "ctc_per_phone", "infeasible", "decoder", "lm", "lm_per_word", "
          "log_paths", "log_first", "empty", "phone_gap", "abs_phone_gap", "grid", "log_grid_rank", "consensus"] + [
     f"{s}_{kind}" for s in SOURCE_NAMES for kind in ("present", "decoder", "path")]
 MLM = []  # per --mlm file: text -> (pll, tokens); each adds two "pll" features
+AGREE = {}  # --agreement: clip_id -> Auto-AVSR word N-best as [(score, phone ids)]; adds three features
 TOP = 30  # consensus against the grid's top candidates only (pairwise edit distances are the slow part)
 CONFIGS = [(hidden, l2) for hidden in (0, 16, 64) for l2 in (1e-4, 1e-3, 1e-2)]
+
+
+def phone_distances(candidates: list[list[int]], hypothesis: list[int]) -> np.ndarray:
+    """Edit distance from every candidate to one hypothesis; the DP row is vectorised over candidates."""
+    lengths = np.array([len(c) for c in candidates])
+    padded = np.full((len(candidates), max(lengths.max(), 1)), -1)
+    for i, c in enumerate(candidates):
+        padded[i, :len(c)] = c
+    columns = np.arange(padded.shape[1] + 1)
+    row = np.tile(columns, (len(candidates), 1))
+    for i, phone in enumerate(hypothesis, 1):
+        new = np.full_like(row, i)
+        new[:, 1:] = np.minimum(row[:, 1:] + 1, row[:, :-1] + (padded != phone))
+        row = np.minimum.accumulate(new - columns, axis=1) + columns  # insertions: min over k<=j of new[k] + j - k
+    return row[np.arange(len(candidates)), lengths]
+
+
+def agreement(clip: dict) -> list[list[float]]:
+    """Per candidate: phone distance to Auto-AVSR's 1-best (minus the clip's least), least over its N-best, and
+    N-best-posterior-weighted mean. Distances are divided by the longer phone string."""
+    nbest = AGREE[clip["clip_id"]]  # a missing clip fails loudly
+    phones = [[PHONE_TO_ID[p] for p in transcript_phones(" ".join(g["words"]))[0]] for g in clip["groups"]]
+    lengths = np.array([len(p) for p in phones])
+    d = np.stack([phone_distances(phones, h) / np.maximum(np.maximum(lengths, len(h)), 1) for _, h in nbest], 1)
+    weights = np.array(learned.softmax([score for score, _ in nbest]))
+    return np.stack([d[:, 0] - d[:, 0].min(), d.min(1), d @ weights], 1).tolist()
 
 
 def clip_features(clip: dict, expected_phones: float) -> torch.Tensor:
@@ -76,6 +106,8 @@ def clip_features(clip: dict, expected_phones: float) -> torch.Tensor:
             pll, tokens = score(g)
             row += [pll - max(score(h)[0] for h in groups), pll / max(tokens, 1)]
         rows.append(row)
+    if AGREE:
+        rows = [row + extra for row, extra in zip(rows, agreement(clip))]
     return torch.tensor(rows, dtype=torch.float32)
 
 
@@ -154,6 +186,8 @@ def main() -> None:
     parser.add_argument("--hypotheses", type=Path, default=Path("checkpoints/posterior-headC-20261106/phones20"))
     parser.add_argument("--limit", type=int, help="smoke test: first N clips of each set")
     parser.add_argument("--mlm", type=Path, nargs="+", default=[], help="mlm_sentence_scores.py output: add masked-LM PLL features")
+    parser.add_argument("--agreement", type=Path, help="export_autoavsr_word_nbest.py nbest.jsonl: add phone-"
+                        "agreement features with Auto-AVSR's word N-best (only its dictionary phones are used)")
     parser.add_argument("--baseline", type=Path, help="earlier test-selected.jsonl to compare the test picks with")
     parser.add_argument("--config", help='skip CV and use this configuration, e.g. "hidden=16 l2=0.0001"')
     parser.add_argument("--dump", type=int, metavar="K", help="write lists.jsonl: each clip's top K candidates by "
@@ -167,6 +201,10 @@ def main() -> None:
     for number, path in enumerate(args.mlm):
         MLM.append({(r := json.loads(line))["text"]: (r["pll"], r["tokens"]) for line in path.open()})
         NAMES.extend([f"pll{number}", f"pll{number}_per_token"])
+    if args.agreement:
+        for r in map(json.loads, args.agreement.open()):
+            AGREE[r["clip_id"]] = [(h["score"], [PHONE_TO_ID[p] for p in h["phones"]]) for h in r["nbest"]]
+        NAMES.extend(["agree_first", "agree_least", "agree_mean"])
     lm = pooled.read_lm([Path(p) for p in LM_FILES])
     posteriors = rescoring.phone_posteriors(args.head, args.features)
     test = featurise(sum((pooled.load_half(h, posteriors, lm)[:args.limit] for h in ("select", "report")), []),

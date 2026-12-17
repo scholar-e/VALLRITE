@@ -125,8 +125,9 @@ def _ctc_extend(log_ctc: torch.Tensor, states: torch.Tensor, last: torch.Tensor,
 
 @torch.inference_mode()
 def joint_beam_search(log_ctc: torch.Tensor, memory: torch.Tensor, decoder: AutoAvsrDecoder,
-                      beam: int = 40, ctc_weight: float = 0.1) -> list[int]:
-    """Decode one utterance. log_ctc [time,vocab]; memory [time,width]. Returns unit ids."""
+                      beam: int = 40, ctc_weight: float = 0.1, n_best: int = 0):
+    """Decode one utterance. log_ctc [time,vocab]; memory [time,width]. Returns unit ids, or with n_best the
+    best n_best ended hypotheses as (score, unit ids), best first."""
     steps, vocabulary = log_ctc.shape
     eos = sos = vocabulary - 1
     device = log_ctc.device
@@ -177,10 +178,11 @@ def joint_beam_search(log_ctc: torch.Tensor, memory: torch.Tensor, decoder: Auto
         states = extended[rows, columns]
         ctc_prefix = prefix[rows, columns]
         last = tokens
-        # Scores only decrease as hypotheses extend, so a better ended one is final.
-        if ended and scores.max().item() <= max(score for score, _ in ended):
+        # Scores only decrease as hypotheses extend, so the best max(n_best, 1) ended ones are final.
+        ended.sort(key=lambda item: -item[0])
+        if len(ended) >= max(n_best, 1) and scores.max().item() <= ended[max(n_best, 1) - 1][0]:
             break
     if not ended:
         best_row = int(scores.argmax())
-        return prefixes[best_row, 1:].tolist()
-    return max(ended, key=lambda item: item[0])[1]
+        ended = [(float(scores[best_row]), prefixes[best_row, 1:].tolist())]
+    return ended[:n_best] if n_best else ended[0][1]

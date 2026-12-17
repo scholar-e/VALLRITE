@@ -660,3 +660,30 @@ and agree: a tie on LRS3. Selection PER plateaued from step 6,000 (37.9% -> 37.0
 falling, the same memorisation pattern as the small decoders. The gap to Auto-AVSR words mapped to phones (19.6% PER)
 is therefore not decoder size or initialisation; what remains different is the target (word pieces from 3,400 h of
 training vs phones from 266 h + pseudo-labels) and the training data.
+
+### Auto-AVSR word N-best as phone-agreement features in the reranker, 2026-12-16
+
+Owner approved using Auto-AVSR's word decoder as evidence, as long as only phones cross over. Merged-plan item 2.
+
+- `VisualPhoneme/export_autoavsr_word_nbest.py`: joint CTC/attention beam (beam 40, CTC weight 0.1, no LM) on the
+  cached encoder output, 5-best words mapped to CMUdict phones, for test and all 9,916 Seamless clips
+  (`checkpoints/autoavsr-word-nbest-20261216/nbest.jsonl`, 9 minutes). Check: 1,320 of 1,321 test 1-bests equal
+  `autoavsr-joint-test-20261102`; 1-best WER 26.36% (was 26.35%).
+- `seamless_reranker.py --agreement`: three features per candidate, from the phone edit distance between the
+  candidate's dictionary phones and the N-best phone strings (divided by the longer string): distance to the
+  1-best minus the clip's least; least over the 5; N-best-posterior-weighted mean. Auto-AVSR's words are never
+  candidates and never reach the 9B.
+- Gate declared before the run: best Seamless 5-fold CV at least 0.2 below 43.84%.
+
+| Reranker | Features | Best Seamless CV | Test WER (1,321 clips) |
+|---|---|---|---|
+| PLL reranker (previous best) | 39 | 43.84% | 28.73% |
+| + agreement features | 42 | 42.04% | 27.25% |
+
+Gate passed (-1.80 on Seamless). Test difference -1.48 (95% CI -2.08 to -0.87; 200 clips better, 121 worse).
+Configuration chosen by CV as before (hidden 16, L2 1e-4; all nine configurations improved). Nothing fitted or
+selected on test. Output `checkpoints/seamless-reranker-agree-20261216` (with top-10 `lists.jsonl`).
+
+Context: Auto-AVSR's own 1-best is 26.36% on test, so the phone route is still 0.9 behind the model whose guesses
+it now consults. On Seamless its 1-best is about 41% WER (rough normalisation), below the reranker's CV there too.
+Not done: the 9B chooser has not been rescored on the new lists.
