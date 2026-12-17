@@ -687,3 +687,8 @@ selected on test. Output `checkpoints/seamless-reranker-agree-20261216` (with to
 Context: Auto-AVSR's own 1-best is 26.36% on test, so the phone route is still 0.9 behind the model whose guesses
 it now consults. On Seamless its 1-best is about 41% WER (rough normalisation), below the reranker's CV there too.
 Not done: the 9B chooser has not been rescored on the new lists.
+
+Chooser on the agreement reranker's lists (2026-12-16, `checkpoints/listwise-chooser-agree-20261216`): the shuffled
+chooser adapter, not retrained, 4 orders, weight fitted on the same 400 holdout clips (w = 5, holdout 42.08% ->
+41.49%). Test: chooser alone 29.38%; combined 27.68%, +0.43 vs the reranker's 27.25% (CI -0.03 to +0.88; 105 better,
+140 worse). No gain: the reranker alone (27.25%) stays the system. The chooser cannot see the agreement evidence.

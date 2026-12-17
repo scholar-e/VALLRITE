@@ -1,0 +1,56 @@
+#!/usr/bin/env bash
+# Seventh pool source: Auto-AVSR's word N-best mapped to dictionary phones, 20 distinct phone paths per clip, decoded
+# and ranked by the same 9B LoRA as the other six (only phones reach the 9B). Sets and decode steps as
+# tools/run-seamless-fit (decode() is copied from there), plus the two test halves. Resumable the same way.
+set -euo pipefail
+cd /home/elinzi/Coding/VALLRITE
+QPY=.venv-qwen/bin/python GPU="tools/with-vpa-gpu .venv-vpa-gpu/bin/python"
+B0=datasets/seamless-interaction/prepared/batch0000/features/train B1=datasets/seamless-interaction/prepared/batch0001/features/train
+ADAPTER=checkpoints/decoder-qwen9b-headC-20261126/adapter
+S=checkpoints/autoavsr-word-nbest60-20261216 PIPE=checkpoints/autoavsr-word-source-20261216-pipeline9b
+LIKE=checkpoints/posterior-headC-pretrainall-20261207/phones20  # clip lists and references of each set
+test -f $S/nbest.jsonl || timeout 5400 $GPU -m VisualPhoneme.export_autoavsr_word_nbest --top-n 60 \
+  --features checkpoints/autoavsr-features-20261102/test $B0 $B1 --output $S > $S.stdout 2>&1
+for NAME in ${SETS:-select report seamless seamless-b0r seamless-b1a seamless-b1b}; do
+  mkdir -p $S/$NAME
+  $QPY - $S $LIKE $NAME <<'PY'
+import json, sys
+from pathlib import Path
+out, like, name = Path(sys.argv[1]), Path(sys.argv[2]), sys.argv[3]
+nbest = {(r := json.loads(line))["clip_id"]: r["nbest"] for line in (out / "nbest.jsonl").open()}
+rows, padded = [json.loads(line) for line in (like / name / "phone-hypotheses.jsonl").open()], 0
+for row in rows:
+    paths = list({tuple(h["phones"]): h for h in reversed(nbest[row["clip_id"]]) if h["phones"]}.values())
+    paths.sort(key=lambda h: -h["score"])  # distinct phone strings, each with its best word hypothesis's score
+    assert paths, row["clip_id"]
+    padded += len(paths) < 20
+    paths = (paths + [paths[-1]] * 20)[:20]  # shortcut: the 9B steps need exactly 20; repeats of the last fill a short list
+    row["phone_hypotheses"] = [{"rank": i, "phones": h["phones"], "ctc_log_score": h["score"]} for i, h in enumerate(paths, 1)]
+with (out / name / "phone-hypotheses.jsonl").open("w") as handle:
+    handle.writelines(json.dumps(row) + "\n" for row in rows)
+for k in range(4):
+    with (out / name / f"chunk{k}.jsonl").open("w") as handle:
+        for row in rows:
+            part = [dict(h, rank=i, source_rank=h["rank"]) for i, h in enumerate(row["phone_hypotheses"][5 * k:5 * k + 5], 1)]
+            handle.write(json.dumps(dict(row, phone_hypotheses=part)) + "\n")
+print(f"{name}: {len(rows)} clips, {padded} padded to 20 paths")
+PY
+  for k in 0 1 2 3; do
+    D=$PIPE/phones20/$NAME/decode$k; mkdir -p $D
+    test -f $D/visual/metrics.json || rm -rf $D/visual $D/ranked
+    test -f $D/visual/metrics.json || timeout --signal=TERM --kill-after=60s 10800 tools/with-vpa-gpu $QPY \
+      -m CompetitiveWordDecoder.evaluate_llama_visual --hypotheses $S/$NAME/chunk$k.jsonl \
+      --adapter $ADAPTER --output $D/visual > $D/visual.log 2>&1
+    test -f $D/ranked/metrics.json || rm -rf $D/ranked
+    test -f $D/ranked/metrics.json || timeout --signal=TERM --kill-after=60s 7200 tools/with-vpa-gpu $QPY \
+      -m CompetitiveWordDecoder.evaluate_probability_ranker --hypotheses $S/$NAME/chunk$k.jsonl \
+      --decoder-report $D/visual/metrics.json --adapter $ADAPTER --output $D/ranked > $D/ranked.log 2>&1
+  done
+  if ! test -f $PIPE/lm-$NAME.done; then
+    timeout --signal=TERM --kill-after=30s 7200 tools/with-vpa-gpu $QPY \
+      -m CompetitiveWordDecoder.lm_sentence_scores --scores $PIPE/phones20/$NAME/decode{0,1,2,3}/ranked/scores.jsonl \
+      --batch-size 8 --output $PIPE/lm-$NAME.jsonl > $PIPE/lm-$NAME.log 2>&1
+    touch $PIPE/lm-$NAME.done
+  fi
+  echo "$NAME: $(wc -l < $PIPE/phones20/$NAME/decode3/ranked/scores.jsonl) ranked rows"
+done
