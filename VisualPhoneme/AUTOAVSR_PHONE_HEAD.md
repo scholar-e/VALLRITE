@@ -692,3 +692,23 @@ Chooser on the agreement reranker's lists (2026-12-16, `checkpoints/listwise-cho
 chooser adapter, not retrained, 4 orders, weight fitted on the same 400 holdout clips (w = 5, holdout 42.08% ->
 41.49%). Test: chooser alone 29.38%; combined 27.68%, +0.43 vs the reranker's 27.25% (CI -0.03 to +0.88; 105 better,
 140 worse). No gain: the reranker alone (27.25%) stays the system. The chooser cannot see the agreement evidence.
+
+### Auto-AVSR word-derived phones as a seventh pool source, 2026-12-17
+
+Merged-plan item 3 (`tools/run-autoavsr-source`). Auto-AVSR's 60-best word hypotheses per clip, mapped to CMUdict
+phones; the 20 best distinct phone strings (no clip needed padding) go through the unchanged 9B phones->words LoRA
+and ranker, for both test halves and all 9,916 Seamless clips (`checkpoints/autoavsr-word-source-20261216-pipeline9b`).
+Only phones reach the 9B. The 9B on the top path alone: 27.76% / 26.07% on the test halves (our own top paths give
+about 36%). Reranker: `--extra-source autoavsr=...` adds the source's three features (45 in all), agreement features
+kept; masked-LM scores extended to the 210k new sentences.
+
+| Reranker | Candidates / clip | Pool oracle (test) | Best Seamless CV | Test WER |
+|---|---|---|---|---|
+| 6 sources + agreement | 61.4 | 18.21% | 42.04% | 27.25% |
+| 7 sources + agreement | 75.5 | 12.70% | 39.67% | **24.38%** |
+
+Gate (Seamless CV below 42.04%) passed by 2.37. Test -2.87 vs 27.25% (95% CI -3.59 to -2.19; 211 better, 92 worse).
+Configuration by CV (hidden 16, L2 1e-4), nothing fitted or selected on test. Output
+`checkpoints/seamless-reranker-7src-20261217` (top-10 lists dumped). The comparison with Auto-AVSR's own 1-best
+(26.36%): -1.98 (95% CI -2.58 to -1.42; 216 better, 112 worse). Not done: chooser on these lists; ablation without the
+agreement features.

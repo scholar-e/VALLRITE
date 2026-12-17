@@ -188,6 +188,8 @@ def main() -> None:
     parser.add_argument("--mlm", type=Path, nargs="+", default=[], help="mlm_sentence_scores.py output: add masked-LM PLL features")
     parser.add_argument("--agreement", type=Path, help="export_autoavsr_word_nbest.py nbest.jsonl: add phone-"
                         "agreement features with Auto-AVSR's word N-best (only its dictionary phones are used)")
+    parser.add_argument("--extra-source", nargs="+", default=[], metavar="NAME=PIPELINE_DIR", help="further pool "
+                        "sources: 9B pipeline directories with phones20/SET/decodeK/ranked and lm-*.jsonl")
     parser.add_argument("--baseline", type=Path, help="earlier test-selected.jsonl to compare the test picks with")
     parser.add_argument("--config", help='skip CV and use this configuration, e.g. "hidden=16 l2=0.0001"')
     parser.add_argument("--dump", type=int, metavar="K", help="write lists.jsonl: each clip's top K candidates by "
@@ -197,6 +199,11 @@ def main() -> None:
     args.output.mkdir(parents=True, exist_ok=True)
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(filename)s:%(lineno)d %(message)s", force=True,
                         handlers=[logging.FileHandler(args.output / "reranker.log"), logging.StreamHandler()])
+    for name, directory in (item.split("=") for item in args.extra_source):  # before the --mlm names: row order
+        EXTRA[name] = Path(directory)
+        SOURCE_NAMES.append(name)
+        NAMES.extend(f"{name}_{kind}" for kind in ("present", "decoder", "path"))
+        LM_FILES.extend(str(path) for path in sorted(Path(directory).glob("lm-*.jsonl")))
     pooled.SOURCES.update(EXTRA)
     for number, path in enumerate(args.mlm):
         MLM.append({(r := json.loads(line))["text"]: (r["pll"], r["tokens"]) for line in path.open()})
