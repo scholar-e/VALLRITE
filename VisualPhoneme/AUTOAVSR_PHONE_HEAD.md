@@ -787,3 +787,8 @@ no labels; greedy word-CTC WER):
 
 The pick moves 96-97% of clips and gains 0.3-1.7 points; no single global correction helps. The per-clip oracle is
 4.7-11 points lower: crop variants disagree a lot, and confidence finds little of it.
+
+Gate declared before the one test read of this search (stabilised test crops, greedy 30.54% as is): the confidence
+pick must reach 29.5% or lower; only then decode the picked variants with the joint beam, and rerun the pipeline only
+if that reaches the earlier gate of 25.3%. The per-clip oracle and best single variant on test are labelled
+diagnostics and select nothing.
