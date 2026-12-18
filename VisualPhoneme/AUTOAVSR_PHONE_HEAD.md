@@ -914,3 +914,8 @@ Phone verifier, declared before running: add the phone attention decoder's teach
 dictionary phones (`--attention checkpoints/phone-attention-pretrainall-20261207`, two features) to the direct
 candidates. Gate: Seamless CV 38.65% or lower (direct alone 38.85%; this pool has no runaway generations, so plain
 CV is usable). The test number counts as a comparison with direct (24.25%) only if the gate is met.
+
+Result (`checkpoints/seamless-reranker-direct-attention-20261218`): CV 38.87% against 38.85%; gate missed. Test
+diagnostic 24.25%, the same as without the feature (30 clips better, 29 worse). The attention decoder's score of a
+candidate carries nothing that head C's CTC evidence and Auto-AVSR's own beam score do not: all three read the same
+frozen encoder output.
