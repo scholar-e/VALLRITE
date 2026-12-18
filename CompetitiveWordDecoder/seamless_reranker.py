@@ -216,6 +216,8 @@ def main() -> None:
     parser.add_argument("--test-hypotheses", type=Path, default=pooled.HYPOTHESES, help="clip lists and references "
                         "of the two test halves (another test set: its clips as select, an empty report)")
     parser.add_argument("--limit", type=int, help="smoke test: first N clips of each set")
+    parser.add_argument("--seamless-features", type=Path, nargs=2, metavar=("BATCH0", "BATCH1"), help="cached "
+                        "encoder features of the Seamless fitting clips, if not the stored crops' (e.g. picked crops)")
     parser.add_argument("--mlm", type=Path, nargs="+", default=[], help="mlm_sentence_scores.py output: add masked-LM PLL features")
     parser.add_argument("--agreement", type=Path, help="export_autoavsr_word_nbest.py nbest.jsonl: add phone-"
                         "agreement features with Auto-AVSR's word N-best (only its dictionary phones are used)")
@@ -270,6 +272,8 @@ def main() -> None:
             attention_evidence(attention, Split(directory, torch.device("cpu")), clips)
         return clips
 
+    if args.seamless_features:
+        SETS.update({name: str(args.seamless_features[directory == B1]) for name, directory in SETS.items()})
     posteriors = rescoring.phone_posteriors(args.head, args.features)
     test = sum((pooled.load_half(h, posteriors, lm, args.test_hypotheses)[:args.limit] for h in ("select", "report")), [])
     test = featurise(evidence(test, args.features), posteriors)

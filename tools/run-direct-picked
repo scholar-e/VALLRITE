@@ -1,0 +1,45 @@
+#!/usr/bin/env bash
+# The direct system's inputs on stabilised + geometry-picked crops, for the Seamless fitting sets as well as the test
+# set: picked crops -> encoder features -> Auto-AVSR 60-best -> word-hypothesis candidates -> 9B LM and masked-LM
+# scores of the new sentences -> head C's top phone paths (chooser evidence). The picked test crops and their
+# features and 60-best exist already (VisualPhoneme/AUTOAVSR_PHONE_HEAD.md, 2026-12-18). Resumable.
+set -euo pipefail
+cd /home/elinzi/Coding/VALLRITE
+QPY=.venv-qwen/bin/python GPU="tools/with-vpa-gpu .venv-vpa-gpu/bin/python"
+SI=datasets/seamless-interaction/prepared HEAD=checkpoints/autoavsr-phone-C-pretrainall-20261207/best.pt
+F=checkpoints/autoavsr-features-stab8geo-20261218 NT=checkpoints/autoavsr-word-nbest60-stab8geo-20261218
+N=checkpoints/autoavsr-word-nbest60-stab8geo-seamless-20261218 D=checkpoints/autoavsr-word-direct-stab8geo-20261218
+H=checkpoints/posterior-headC-pretrainall-stab8geo-20261218/phones20
+OLD=checkpoints/autoavsr-word-source-20261216-pipeline9b DIRECT=checkpoints/autoavsr-word-direct-20261218
+LIKE=checkpoints/posterior-headC-pretrainall-20261207/phones20  # clip lists and references of each set
+for b in batch0000 batch0001; do
+  test -f $SI/$b/manifest-stab8-geo.jsonl || timeout 3600 $GPU -m VisualPhoneme.pick_crop_geometry \
+    --manifest $SI/$b/manifest.jsonl --data-root $SI/$b --output crops-stab8-geo \
+    --output-manifest $SI/$b/manifest-stab8-geo.jsonl > $SI/$b/pick-geometry.log 2>&1
+  test -f $F/$b/source.json || timeout 1800 $GPU -m VisualPhoneme.cache_autoavsr_features \
+    --manifest $b=$SI/$b/manifest-stab8-geo.jsonl --data-root $SI/$b --output $F > $F.$b.stdout 2>&1
+done
+test -f $N/nbest.jsonl || timeout 5400 $GPU -m VisualPhoneme.export_autoavsr_word_nbest --top-n 60 \
+  --features $F/batch0000 $F/batch0001 --output $N > $N.stdout 2>&1
+.venv-vpa-gpu/bin/python -m CompetitiveWordDecoder.direct_source --nbest $NT/nbest.jsonl $N/nbest.jsonl --output $D \
+  --clips $(for n in select report seamless seamless-b0r seamless-b1a seamless-b1b; do echo $n=$LIKE/$n/phone-hypotheses.jsonl; done)
+ln -sf $(realpath $DIRECT/lm-direct.jsonl) $D/lm-direct.jsonl
+SKIP="$(.venv-vpa-gpu/bin/python -c 'from CompetitiveWordDecoder import seamless_reranker as s; print(" ".join(s.LM_FILES))') $(ls $OLD/lm-*.jsonl) $DIRECT/lm-direct.jsonl"
+test -f $D/lm-picked.jsonl || timeout 7200 tools/with-vpa-gpu $QPY -m CompetitiveWordDecoder.lm_sentence_scores \
+  --scores $D/phones20/*/decode*/ranked/scores.jsonl --skip $SKIP --batch-size 8 --output $D/lm-picked.jsonl > $D/lm-picked.log 2>&1
+for m in roberta-large=FacebookAI/roberta-large bert-large-wwm=google-bert/bert-large-uncased-whole-word-masking; do
+  out=checkpoints/mlm-${m%%=*}-direct-stab8geo-20261218.jsonl
+  test -f $out && continue
+  timeout 3600 tools/with-vpa-gpu $QPY -m CompetitiveWordDecoder.mlm_sentence_scores \
+    --sentences $D/lm-picked.jsonl --model ${m#*=} --output $out.new > ${out%.jsonl}.log 2>&1
+  cat checkpoints/mlm-${m%%=*}-direct-20261218.jsonl $out.new > $out
+done
+mkdir -p $H
+for set in select=$F/test::660 report=$F/test:660: seamless=$F/batch0000::2000 seamless-b0r=$F/batch0000:2000: \
+           seamless-b1a=$F/batch0001::2535 seamless-b1b=$F/batch0001:2535:; do
+  NAME=${set%%=*} rest=${set#*=}
+  test -f $H/$NAME/phone-hypotheses.jsonl || timeout 1800 $GPU -m VisualPhoneme.export_autoavsr_phone_nbest \
+    --head $HEAD --features ${rest%%:*} --rows "${rest#*:}" --top-n 20 --output $H/$NAME > $H.$NAME.stdout 2>&1
+  cmp <(jq -r .clip_id $H/$NAME/phone-hypotheses.jsonl) <(jq -r .clip_id $LIKE/$NAME/phone-hypotheses.jsonl)
+done
+wc -l $D/lm-picked.jsonl; echo done

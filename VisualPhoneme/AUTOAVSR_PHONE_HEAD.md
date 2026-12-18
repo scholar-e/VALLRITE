@@ -963,3 +963,31 @@ our phone models contribute to the best system is head C's phone evidence for ea
 second phone model adds nothing to it; (4) the accuracy cap is the frozen encoder on clips it has not seen (phone
 error doubles from seen to unseen clips for every head and for Auto-AVSR's own CTC) and, on LRS3 test, about six
 points of third-party crop damage of which stabilising and a per-clip geometry pick recover about one.
+
+### Checks of the open items, declared before running, 2026-12-18
+
+The items the summary above left unchecked. Test reads below are declared here, each read once; everything else is
+measured on Seamless or is a labelled diagnostic.
+
+1. Crop repair as a repository tool: `VisualPhoneme/pick_crop_geometry.py` (stabilise, then the confidence pick over
+   the same 25 variants). On the stabilised test crops it reproduces all 1,321 earlier picks and writes identical
+   crops (no label read).
+2. Crop repair on the fitting data (`tools/run-direct-picked`): all 9,916 Seamless clips stabilised and picked, then
+   features, Auto-AVSR 60-best, direct candidates and their scores. Measured without test: the distribution of picks
+   (does it lean to the smallest zoom as on test?), Auto-AVSR's joint 1-best on raw against picked Seamless crops,
+   and the direct system's 5-fold CV on picked crops against 38.85% on raw crops.
+3. Stack, test reads: (a) the direct system with picked crops on both sides (test and fitting clips), configuration
+   by CV on the picked Seamless clips, against the direct system on raw crops (24.25%) and the lean system on picked
+   test crops (23.77%); (b) diagnostic, same picked test candidates with the reranker fitted on raw Seamless crops
+   (hidden=64 l2=1e-4): does the fitting-side repair matter; (c) the listwise chooser retrained on (a)'s top-10 lists
+   (recipe of the evidence chooser; evidence = Auto-AVSR's top-3 phone strings and head C's top-3 paths, both on
+   picked crops; mixing weight on the same 400 held-out Seamless clips), against (a) and against 23.93%.
+4. What each scorer earns in the direct system (feature groups removed one at a time; Seamless CV is the measure,
+   LRS3 test and WildVSR are labelled diagnostics): 9B LM, masked LMs, head C's phone evidence, Auto-AVSR's beam score.
+5. Wide beam through the 9B: one new attention decoder at beam 60 (its 60 paths, as three bands of 20) against the
+   three new recognisers' 60 paths, same 9B decode and ranker pass, same features. To keep the 9B cost at a few
+   hours the reranker of both arms is fitted on seamless-b1a only (2,535 clips, 5-fold CV there). One test read of
+   both arms; they count as equal if the paired test difference's interval includes zero and b1a CV differs by less
+   than 0.5.
+6. The subagents' main figures rerun with the repository's own tools (reranker options, PER and WER recomputed
+   from the saved outputs), and the direct system's GPU cost taken from the stage logs of full runs.
