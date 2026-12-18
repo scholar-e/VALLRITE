@@ -919,3 +919,13 @@ Result (`checkpoints/seamless-reranker-direct-attention-20261218`): CV 38.87% ag
 diagnostic 24.25%, the same as without the feature (30 clips better, 29 worse). The attention decoder's score of a
 candidate carries nothing that head C's CTC evidence and Auto-AVSR's own beam score do not: all three read the same
 frozen encoder output.
+
+### Chooser retrained with Auto-AVSR's phone paths as evidence, 2026-12-18
+
+`checkpoints/listwise-chooser-7src-evidence-20261218`: same recipe and lists as the 2026-12-17 retrain (9,127
+seven-source top-10 lists, full epoch, 4 orders, same 400 holdout clips); the prompt's phone evidence is now the
+top-3 paths of the Auto-AVSR source followed by head C's top-3 (`--evidence`). Holdout: reranker 39.86%, chooser
+38.89%, combined 37.81% at w = 3. Test: chooser alone 26.05% (+1.66 vs the reranker, CI +0.93 to +2.39); combined
+**23.93%**, -0.46 vs the reranker's 24.38% (CI -0.89 to -0.03; 94 better, 73 worse). With head C's evidence only,
+the same retrain gave 24.53% (+0.14). A small gain whose interval just clears zero; it is one of several test
+comparisons made this week, so it is not yet a settled improvement.
