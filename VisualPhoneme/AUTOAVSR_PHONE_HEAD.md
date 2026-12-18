@@ -991,3 +991,77 @@ measured on Seamless or is a labelled diagnostic.
    than 0.5.
 6. The subagents' main figures rerun with the repository's own tools (reranker options, PER and WER recomputed
    from the saved outputs), and the direct system's GPU cost taken from the stage logs of full runs.
+
+### Results of the checks, 2026-12-18
+
+**1. Tool.** `pick_crop_geometry.py --window 0` on the stabilised test manifest: 1,321 of 1,321 picks equal, crops
+byte-identical to the earlier scratch run, 64 s on the GPU.
+
+**2. Crop repair on the fitting data (no test read).** The repair does nothing on our own crops:
+
+| Seamless, 9,916 clips | raw crops | stabilised + picked | difference |
+|---|---|---|---|
+| Auto-AVSR joint 1-best WER | 40.95% | 40.79% | -0.16 (CI -0.53 to +0.22; 2,138 better / 2,139 worse) |
+| Auto-AVSR 60-best oracle WER | 20.91% | 21.48% | +0.57 (CI +0.27 to +0.84) |
+| direct system, 5-fold CV | 38.85% | 38.88% | |
+
+Picks by zoom (0.86 / 0.93 / 1 / 1.08 / 1.16): Seamless 24.8 / 20.8 / 20.4 / 15.2 / 18.7%, unchanged crop 3.0%;
+LRS3 test 33 / 21 / 17 / 13 / 17%, unchanged 1.9%. So the pick has a mild general lean to the smallest zoom and a
+stronger one on the third-party test crops; a zoom range below 0.86 was not tried (and may not be tuned on test).
+The gain on LRS3 test is a repair of those crops, not a general improvement.
+
+**3. Stack (declared test reads).**
+
+| LRS3 test, 1,321 clips | WER | against |
+|---|---|---|
+| (a) direct system, picked crops on both sides (CV 38.88%, hidden=16 l2=1e-4) | 23.33% | direct on raw crops 24.25%: -0.92 (CI -1.87 to +0.06; 227 better / 182 worse) |
+| | | lean on picked test crops 23.77%: -0.44 (CI -0.84 to -0.03; 88 / 62) |
+| | | seven sources 24.38%: -1.05 (CI -2.03 to -0.06; 250 / 206) |
+| (c) + chooser retrained on (a)'s lists | 22.96% | (a): -0.37 (CI -0.89 to +0.15; 143 / 128) |
+| | | seven sources + evidence chooser 23.93%: -0.96 (CI -2.00 to +0.09; 260 / 222) |
+| | | direct on raw crops 24.25%: -1.29 (CI -2.30 to -0.23; 275 / 221) |
+
+(a): grid 26.03%, pool oracle 14.09%. (c): 9,113 training lists, mixing weight 10 on the 400 held-out Seamless clips
+(reranker 39.90%, chooser alone 37.50%, mixed 37.19%); on test the chooser alone is worse than the reranker (24.49%,
++1.16, CI +0.48 to +1.84) and the mix is 22.96%; oracle of the top-10 lists 15.17%. The three small gains do add up
+in point estimates (24.25 -> 23.33 -> 22.96); only the sum is outside noise, each step alone is not.
+`checkpoints/seamless-reranker-direct-stab8geo-20261218`, `checkpoints/listwise-chooser-direct-stab8geo-20261218`.
+
+**4. What each scorer earns in the direct system** (raw crops; `--drop`, each run refitted with full CV; WildVSR
+with the configuration CV chose; test columns are diagnostics):
+
+| removed | Seamless CV | LRS3 test | WildVSR |
+|---|---|---|---|
+| nothing | 38.85% | 24.25% | 36.58% |
+| head C's phone evidence | 39.17% (+0.32) | 24.26% (+0.01, CI -0.37 to +0.39) | 36.81% (+0.23, CI +0.09 to +0.36) |
+| 9B LM | 39.04% (+0.19) | 24.37% (+0.12, CI -0.20 to +0.46) | 36.97% (+0.39, CI +0.24 to +0.55) |
+| both masked LMs | 39.48% (+0.63) | 24.76% (+0.51, CI +0.05 to +0.97) | 36.62% (+0.04, CI -0.14 to +0.22) |
+| masked LMs and phone evidence | 39.63% (+0.78) | 25.12% (+0.87, CI +0.41 to +1.36) | 36.89% (+0.31, CI +0.10 to +0.51) |
+| Auto-AVSR beam score | 40.53% (+1.68) | 26.00% (+1.74, CI +1.08 to +2.40) | 36.89% (+0.31, CI +0.11 to +0.51) |
+| 9B LM and masked LMs | 40.91% (+2.06) | 26.35% (+2.10, CI +1.48 to +2.74) | 38.46% (+1.89, CI +1.60 to +2.17) |
+
+The language-model evidence as a whole is the gain (without it the system is Auto-AVSR's 1-best: 26.36% / 38.45%);
+the 9B LM and the two masked LMs largely replace each other (either alone keeps most of it). An all-9B scorer set
+(no masked LMs) costs 0.6 on Seamless; a set without the 9B (masked LMs only, about 0.1 GPU-s per clip) costs 0.2.
+Head C's phone evidence is worth 0.3 on Seamless and 0.2 on WildVSR and nothing measurable on LRS3 test.
+
+**6. Subagent figures recomputed from the saved outputs** (PER and WER with the repository's own functions):
+
+| figure | reported | recomputed |
+|---|---|---|
+| top-path PER test / b1a: head C | 25.08 / 36.22% | same |
+| attention 1, attention 2 | 23.66 / 35.98%, 23.83 / 36.21% | same |
+| Auto-AVSR words -> phones | 19.63 / 31.38% | 19.62 / 31.31% |
+| one decoder at beam 60: top, oracle@20, oracle@60 | 23.61 / 16.39 / 14.77% | same |
+| three new recognisers' union (60 paths, 45.4 distinct) oracle | 15.30% | same |
+| lexicon decoder b1a top-1 / oracle@20 (9B route 52.38 / 40.43%) | 49.22 / 36.13% | same |
+| lexicon decoder test top-1 / oracle@20 (9B route 36.76 / 25.74%) | 34.13 / 23.32% | 34.19 / 23.46% (9B route 36.80 / 25.83%) |
+
+Lexicon decoder LM text: none of the 491 test sentences of eight or more words occurs in it; 56 short generic test
+sentences occur as whole lines ("thank you very much"). Its tuning used seamless-b1b rows :400 only. The decoder
+itself was not rerun.
+
+GPU cost of the direct system from the stage logs of full runs: LRS3 test (1,321 clips) encoder 0.002 + 60-best
+beam 0.069 + 9B LM 20 x 8.2 ms + RoBERTa 0.020 + BERT 0.019 = 0.27 s per clip; Seamless 0.25; WildVSR (6 s clips,
+thermal pauses included) 0.60. The geometry pick adds about 0.05 s per clip. Per 20-path source through the 9B on
+test: generate 0.79-0.85 + rank 0.45-0.49 = 1.25-1.34 s per clip. Model loading and CPU stages excluded.
