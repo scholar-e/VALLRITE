@@ -48,6 +48,11 @@ NAMES = ["ctc", "ctc_per_phone", "infeasible", "decoder", "lm", "lm_per_word", "
     f"{s}_{kind}" for s in SOURCE_NAMES for kind in ("present", "decoder", "path")]
 MLM = []  # per --mlm file: text -> (pll, tokens); each adds two "pll" features
 AGREE = {}  # --agreement: clip_id -> Auto-AVSR word N-best as [(score, phone ids)]; adds three features
+DROPS = {  # --drop: feature group -> (grid terms, columns; a leading "_" matches the per-source columns)
+    "lm": (["lm"], ["lm", "lm_per_word"]), "decoder": (["decoder"], ["decoder", "_decoder"]),
+    "ctc": (["ctc"], ["ctc", "ctc_per_phone", "infeasible", "phone_gap", "abs_phone_gap"]),
+    "beam": ([], ["_path", "log_first"]), "consensus": ([], ["consensus"])}
+DROPPED = []  # column names of the dropped groups: zeroed, and a constant column carries nothing
 TOP = 30  # consensus against the grid's top candidates only (pairwise edit distances are the slow part)
 CONFIGS = [(hidden, l2) for hidden in (0, 16, 64) for l2 in (1e-4, 1e-3, 1e-2)]
 
@@ -145,6 +150,7 @@ def featurise(clips: list[dict], posteriors: dict) -> list[dict]:
         logits = posteriors[clip["clip_id"]]
         expected = float(expected_phone_count(logits[:, None], torch.tensor([len(logits)]))[0])
         clip["x"] = clip_features(clip, expected)
+        clip["x"][:, [i for i, n in enumerate(NAMES) if any(n == d or d[0] == "_" and n.endswith(d) for d in DROPPED)]] = 0.0
         clip["errors"] = torch.tensor([float(g["errors"]) for g in clip["groups"]])
     return clips
 
@@ -216,6 +222,7 @@ def main() -> None:
     parser.add_argument("--test-hypotheses", type=Path, default=pooled.HYPOTHESES, help="clip lists and references "
                         "of the two test halves (another test set: its clips as select, an empty report)")
     parser.add_argument("--limit", type=int, help="smoke test: first N clips of each set")
+    parser.add_argument("--fit-sets", nargs="+", default=list(SETS), choices=list(SETS), help="Seamless sets to fit on")
     parser.add_argument("--seamless-features", type=Path, nargs=2, metavar=("BATCH0", "BATCH1"), help="cached "
                         "encoder features of the Seamless fitting clips, if not the stored crops' (e.g. picked crops)")
     parser.add_argument("--mlm", type=Path, nargs="+", default=[], help="mlm_sentence_scores.py output: add masked-LM PLL features")
@@ -228,6 +235,8 @@ def main() -> None:
     parser.add_argument("--only", nargs="+", metavar="NAME", help="keep only these pool sources")
     parser.add_argument("--drop-capped", action="store_true", help="leave out 9B generations that ran into the "
                         "token cap (runaway repeats: one such pick adds hundreds of errors)")
+    parser.add_argument("--drop", nargs="+", default=[], choices=list(DROPS), help="ablation: remove feature groups "
+                        "(lm: 9B LM; decoder: the 9B ranker pass; ctc: head C's evidence; beam: the phone path scores)")
     parser.add_argument("--baseline", type=Path, help="earlier test-selected.jsonl to compare the test picks with")
     parser.add_argument("--config", help='skip CV and use this configuration, e.g. "hidden=16 l2=0.0001"')
     parser.add_argument("--dump", type=int, metavar="K", help="write lists.jsonl: each clip's top K candidates by "
@@ -242,6 +251,9 @@ def main() -> None:
         SOURCE_NAMES.append(name)
         NAMES.extend(f"{name}_{kind}" for kind in ("present", "decoder", "path"))
         LM_FILES.extend(str(path) for path in sorted(Path(directory).glob("lm-*.jsonl")))
+    for group in args.drop:
+        GRID_WEIGHTS.update(dict.fromkeys(DROPS[group][0], 0.0))
+        DROPPED.extend(DROPS[group][1])
     pooled.SOURCES.update(EXTRA)
     pooled.DROP_CAPPED = args.drop_capped
     for name in [] if not args.only else [s for s in SOURCE_NAMES if s not in args.only]:
@@ -278,7 +290,7 @@ def main() -> None:
     test = sum((pooled.load_half(h, posteriors, lm, args.test_hypotheses)[:args.limit] for h in ("select", "report")), [])
     test = featurise(evidence(test, args.features), posteriors)
     seamless, cache = [], {}
-    for name, directory in SETS.items():
+    for name, directory in ((name, SETS[name]) for name in args.fit_sets):
         cache.setdefault(directory, rescoring.phone_posteriors(args.head, Path(directory)))
         seamless += featurise(evidence(pooled.load_half(name, cache[directory], lm, args.hypotheses)[:args.limit],
                                        Path(directory)), cache[directory])

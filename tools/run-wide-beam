@@ -1,0 +1,67 @@
+#!/usr/bin/env bash
+# One recogniser at a wide beam instead of three: the new attention decoder's 60 best paths (beam 60) as three bands
+# of 20 (bandA/B/C), so the 9B steps and the reranker read them like three sources (--extra-source). Sets: the test
+# halves and seamless-b1a (the reranker of this comparison is fitted on b1a only). decode() as tools/run-seamless-fit,
+# with --skip for sentences that have an LM score already. Resumable.
+set -euo pipefail
+cd /home/elinzi/Coding/VALLRITE
+QPY=.venv-qwen/bin/python GPU="tools/with-vpa-gpu .venv-vpa-gpu/bin/python"
+O=checkpoints/phone-attention-pretrainall-20261207 HEAD=checkpoints/autoavsr-phone-C-pretrainall-20261207/best.pt
+ADAPTER=checkpoints/decoder-qwen9b-headC-20261126/adapter W=checkpoints/phone-attention-wide60-20261218
+T=checkpoints/autoavsr-features-20261102/test B1=datasets/seamless-interaction/prepared/batch0001/features/train
+SKIP="$(.venv-vpa-gpu/bin/python -c 'from CompetitiveWordDecoder import seamless_reranker as s; print(" ".join(s.LM_FILES))')"
+decode() {  # SOURCE_DIR PIPELINE_DIR (set NAME from the caller)
+  for k in 0 1 2 3; do
+    D=$2/phones20/$NAME/decode$k; mkdir -p $D
+    test -f $D/visual/metrics.json || rm -rf $D/visual $D/ranked
+    test -f $D/visual/metrics.json || timeout --signal=TERM --kill-after=60s 10800 tools/with-vpa-gpu $QPY \
+      -m CompetitiveWordDecoder.evaluate_llama_visual --hypotheses $1/$NAME/chunk$k.jsonl \
+      --adapter $ADAPTER --output $D/visual > $D/visual.log 2>&1
+    test -f $D/ranked/metrics.json || rm -rf $D/ranked
+    test -f $D/ranked/metrics.json || timeout --signal=TERM --kill-after=60s 7200 tools/with-vpa-gpu $QPY \
+      -m CompetitiveWordDecoder.evaluate_probability_ranker --hypotheses $1/$NAME/chunk$k.jsonl \
+      --decoder-report $D/visual/metrics.json --adapter $ADAPTER --output $D/ranked > $D/ranked.log 2>&1
+  done
+  if ! test -f $2/lm-$NAME.done; then
+    timeout --signal=TERM --kill-after=30s 7200 tools/with-vpa-gpu $QPY \
+      -m CompetitiveWordDecoder.lm_sentence_scores --scores $2/phones20/$NAME/decode{0,1,2,3}/ranked/scores.jsonl \
+      --skip $SKIP --batch-size 8 --output $2/lm-$NAME.jsonl > $2/lm-$NAME.log 2>&1
+    touch $2/lm-$NAME.done
+  fi
+  echo "$2 $NAME: $(wc -l < $2/phones20/$NAME/decode3/ranked/scores.jsonl) ranked rows"
+}
+for set in select=$T::660 report=$T:660: seamless-b1a=$B1::2535; do
+  NAME=${set%%=*} rest=${set#*=}
+  test -f $O/wide60-$NAME/phone-hypotheses.jsonl || timeout --signal=TERM --kill-after=120s 7200 $GPU \
+    -m VisualPhoneme.train_phone_attention --output $O --head $HEAD --export-only --beam 60 --top-n 60 \
+    --export-split wide60-$NAME ${rest%%:*} "${rest#*:}" > $O.wide60-$NAME.stdout 2>&1
+  $QPY - $O/wide60-$NAME/phone-hypotheses.jsonl $W $NAME <<'PY'
+import json, sys
+from pathlib import Path
+rows, out, name = [json.loads(line) for line in open(sys.argv[1])], Path(sys.argv[2]), sys.argv[3]
+short = sum(len(row["phone_hypotheses"]) < 60 for row in rows)
+for b, band in enumerate("ABC"):
+    directory = out / f"band{band}" / name
+    directory.mkdir(parents=True, exist_ok=True)
+    banded = []
+    for row in rows:
+        paths = (row["phone_hypotheses"] + [row["phone_hypotheses"][-1]] * 60)[20 * b:20 * b + 20]  # repeats fill a short list
+        banded.append(dict(row, phone_hypotheses=[dict(h, rank=i) for i, h in enumerate(paths, 1)]))
+    (directory / "phone-hypotheses.jsonl").write_text("".join(json.dumps(row) + "\n" for row in banded))
+    for k in range(4):
+        with (directory / f"chunk{k}.jsonl").open("w") as handle:
+            for row in banded:
+                part = [dict(h, rank=i, source_rank=h["rank"]) for i, h in enumerate(row["phone_hypotheses"][5 * k:5 * k + 5], 1)]
+                handle.write(json.dumps(dict(row, phone_hypotheses=part)) + "\n")
+print(f"{name}: {len(rows)} clips, {short} with fewer than 60 paths")
+PY
+  for band in A B C; do decode $W/band$band $W-band$band-pipeline9b; done
+done
+for m in roberta-large=FacebookAI/roberta-large bert-large-wwm=google-bert/bert-large-uncased-whole-word-masking; do
+  out=checkpoints/mlm-${m%%=*}-wide60-20261218.jsonl
+  test -f $out && continue
+  timeout 3600 tools/with-vpa-gpu $QPY -m CompetitiveWordDecoder.mlm_sentence_scores \
+    --sentences $W-band{A,B,C}-pipeline9b/lm-*.jsonl --model ${m#*=} --output $out.new > ${out%.jsonl}.log 2>&1
+  cat checkpoints/mlm-${m%%=*}-7src-20261217.jsonl $out.new > $out
+done
+echo done
