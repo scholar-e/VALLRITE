@@ -848,3 +848,44 @@ N-best oracle is 18.36% (5), 13.92% (20), 11.87% (60); the 9B's decodes of its 2
 Reference baseline declared before reading: the same 20 hypotheses per clip as candidates directly, without the
 phones -> 9B round trip (`checkpoints/autoavsr-word-direct-20261218`), same features and reranker, against the lean
 system. It measures what the round trip adds beyond language-model rescoring.
+
+Lexicon decoder study (`checkpoints/arch-decoder-lexicon`, gates in its `GATES.txt`): one-pass CTC prefix beam search
+over head C's posteriors through a CMUdict trie (124,101 words) with a Kneser-Ney trigram from LRS3 pretrain +
+trainval text (3.75M words; 0 of 488 long test sentences occur in it). CPU only, 0.076 s per clip on one core,
+against 1.18 GPU-seconds for the 9B's generate + rank of the same head's 20 paths. Tuned on seamless-b1b rows 0-399.
+
+| Same head C posteriors | b1a top-1 | b1a oracle@20 | test top-1 | test oracle@20 |
+|---|---|---|---|---|
+| 9B route | 52.38% | 40.43% | 36.76% | 25.74% |
+| lexicon + trigram | 49.22% | 36.13% | 34.13% | 23.32% |
+
+Paired on b1a: top-1 -3.16 (CI -3.83 to -2.50), oracle@20 -4.31 (CI -4.83 to -3.80). In the reranker (fixed
+hidden=16 l2=1e-4; CV / test): six sources + lexicon top-20 43.61 / 28.72% (-0.01 vs 28.73%, CI -0.42 to +0.40; the
+pool oracle falls 18.21 -> 17.26% but the gain is not picked); four attention sources + lexicon, both head C 9B
+sources removed, 44.27 / 28.54%; lexicon alone with the neural sentence scorers 46.12 / 31.49%; lexicon alone with
+the trigram only, no GPU at all, 47.57 / 33.50%; the 9B head C source alone 48.16 / 31.89%. For a CTC recogniser the
+lexicon decoder is a better and far cheaper phones-to-words step than 9B generation; it does not lift the full
+system. In 75% of b1a clips the reference scores below the whole 100-best: the remaining error is in the evidence.
+
+### Lean system and the picked test crops, 2026-12-18
+
+Lean system with our own code (`checkpoints/seamless-reranker-lean-20261218`; `--extra-source autoavsr=... --only
+autoavsr`, both masked LMs, no agreement features; 19.3 candidates and 24 features per clip): CV picks hidden=64
+l2=1e-4 at 39.48% (hidden=16 l2=1e-4: 39.56%, the audit's figure). Test **24.52%**, +0.13 against the seven-source
+24.38% (CI -0.32 to +0.58; 87 better, 101 worse). The audit's claim holds: one source, 1.5 GPU-seconds per clip
+instead of 10.5.
+
+The same system on the stabilised + geometry-picked test crops (the declared read; features
+`checkpoints/autoavsr-features-stab8geo-20261218`, source `autoavsr-word-source-stab8geo-20261218-pipeline9b`,
+`checkpoints/seamless-reranker-lean-stab8geo-20261218`; reranker fitted on the unchanged Seamless sets, same
+configuration): **23.77%**.
+
+| Against | its WER | difference (95% CI) | better / worse |
+|---|---|---|---|
+| lean system, raw crops | 24.52% | -0.75 (-1.71 to +0.23) | 222 / 187 |
+| seven sources, raw crops | 24.38% | -0.62 (-1.63 to +0.41) | 231 / 200 |
+| Auto-AVSR joint beam on the same picked crops | 25.29% | -1.52 (-2.12 to -0.94) | 162 / 90 |
+
+The crop repair moves both Auto-AVSR (26.35 -> 25.29%) and the lean system (24.52 -> 23.77%) by about a point in
+the point estimate; neither interval excludes zero. The gain of the phone route over Auto-AVSR's own 1-best holds on
+the repaired crops (-1.52). Pool oracle 14.46% (14.31% on raw crops).
