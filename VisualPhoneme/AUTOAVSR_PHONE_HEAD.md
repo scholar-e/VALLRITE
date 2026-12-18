@@ -712,3 +712,16 @@ Configuration by CV (hidden 16, L2 1e-4), nothing fitted or selected on test. Ou
 `checkpoints/seamless-reranker-7src-20261217` (top-10 lists dumped). The comparison with Auto-AVSR's own 1-best
 (26.36%): -1.98 (95% CI -2.58 to -1.42; 216 better, 112 worse). Not done: chooser on these lists; ablation without the
 agreement features.
+
+Where the seven-source picks come from (test, CPU breakdown, 2026-12-17):
+
+| Pick was produced by | Clips | Our WER | Auto-AVSR words | 6-source pick |
+|---|---|---|---|---|
+| both the Auto-AVSR source and ours | 898 | 15.7% | 17.0% | 16.1% |
+| the Auto-AVSR source only | 382 | 38.2% | 41.5% | 46.0% |
+| our six sources only | 41 | 41.9% | 43.3% | 40.7% |
+
+834 of 1,321 picks are word-for-word Auto-AVSR's 1-best; on the other 487 we score 32.6% against its 37.2% (216
+better, 112 worse). Pool oracle: all seven 12.70%, our six 18.21%, the Auto-AVSR source alone 14.31%; its best
+candidate beats ours on 342 clips, ours beats it on 123, 856 tie. So 97% of picks are sentences the Auto-AVSR
+source proposed; the gain over Auto-AVSR comes from choosing among its 20 paths (and 41 clips from ours).
