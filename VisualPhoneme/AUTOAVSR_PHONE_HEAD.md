@@ -938,3 +938,28 @@ LM, both masked LMs, head C's phone evidence; reranker fitted on the Seamless se
 l2=1e-4 as CV chose for the direct pool) on all 2,854 clips, against Auto-AVSR's own joint-beam 1-best there (38.45%).
 Reranker option `--test-hypotheses` points it at another test set; the feature cache derives dictionary phones when a
 manifest has none.
+
+Result (`checkpoints/seamless-reranker-direct-wildvsr-20261218`; 57,013 new sentences scored): **36.58%** on all
+2,854 WildVSR clips against Auto-AVSR's 1-best 38.45% (published 38.6%): -1.87 (CI -2.16 to -1.59; 892 clips
+better, 435 worse). Pool oracle of the 20 candidates 29.62%. The rescoring gain carries to a set never touched
+before, with the authors' crops, at about 0.25 GPU-seconds per clip.
+
+### Where this leaves the architecture, 2026-12-18
+
+| System (LRS3 test, 1,321 clips) | GPU s / clip | WER |
+|---|---|---|
+| Auto-AVSR joint beam, 1-best | 0.05 | 26.36% |
+| six own phone sources through the 9B | 8.9 | 28.73% |
+| seven sources through the 9B | 10.5 | 24.38% |
+| + chooser with Auto-AVSR phone evidence | 10.5 + chooser | 23.93% |
+| lean: Auto-AVSR phones through the 9B | 1.5 | 24.52% |
+| direct: Auto-AVSR word hypotheses, rescored | about 0.25 | 24.25% |
+| lean on stabilised + geometry-picked crops | 1.5 + 25 encoder passes | 23.77% |
+
+Measured this week: (1) the 9B as a phone decoder is replaceable everywhere: by nothing for Auto-AVSR's hypotheses,
+by a CPU lexicon + trigram search for a CTC head; (2) six recognisers are one too many five times over: one decoder
+at a wider beam matches their union on oracle phone error, and none is needed beside the Auto-AVSR source; (3) what
+our phone models contribute to the best system is head C's phone evidence for each candidate (0.1-0.4 points), and a
+second phone model adds nothing to it; (4) the accuracy cap is the frozen encoder on clips it has not seen (phone
+error doubles from seen to unseen clips for every head and for Auto-AVSR's own CTC) and, on LRS3 test, about six
+points of third-party crop damage of which stabilising and a per-clip geometry pick recover about one.
