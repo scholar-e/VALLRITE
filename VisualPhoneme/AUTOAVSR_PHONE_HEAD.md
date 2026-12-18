@@ -957,7 +957,7 @@ before, with the authors' crops, at about 0.25 GPU-seconds per clip.
 | lean on stabilised + geometry-picked crops | 1.5 + 25 encoder passes | 23.77% |
 
 Measured this week: (1) the 9B as a phone decoder is replaceable everywhere: by nothing for Auto-AVSR's hypotheses,
-by a CPU lexicon + trigram search for a CTC head; (2) six recognisers are one too many five times over: one decoder
+by a CPU lexicon + trigram search for a CTC head; (2) six recognisers are five too many: one decoder
 at a wider beam matches their union on oracle phone error, and none is needed beside the Auto-AVSR source; (3) what
 our phone models contribute to the best system is head C's phone evidence for each candidate (0.1-0.4 points), and a
 second phone model adds nothing to it; (4) the accuracy cap is the frozen encoder on clips it has not seen (phone
