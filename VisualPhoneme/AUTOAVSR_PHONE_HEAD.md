@@ -725,3 +725,10 @@ Where the seven-source picks come from (test, CPU breakdown, 2026-12-17):
 better, 112 worse). Pool oracle: all seven 12.70%, our six 18.21%, the Auto-AVSR source alone 14.31%; its best
 candidate beats ours on 342 clips, ours beats it on 123, 856 tie. So 97% of picks are sentences the Auto-AVSR
 source proposed; the gain over Auto-AVSR comes from choosing among its 20 paths (and 41 clips from ours).
+
+Chooser retrained on the seven-source lists (2026-12-17, `checkpoints/listwise-chooser-7src-20261217`): same recipe
+as the shuffled chooser (9,127 lists, full epoch, 4 orders at test, same 400 holdout clips). Holdout: reranker
+39.86%, chooser 38.58%, combined 37.40% (w = 10). Test: chooser alone 25.85%; combined 24.53%, +0.14 vs the
+reranker's 24.38% (CI -0.45 to +0.74; 155 better, 154 worse). A tie: the 2.5-point holdout gain on Seamless does not
+carry to LRS3. The reranker alone (24.38%) stays the system. The chooser's phone evidence is still head C's top-3
+paths, not Auto-AVSR's.
