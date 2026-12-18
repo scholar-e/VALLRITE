@@ -889,3 +889,23 @@ configuration): **23.77%**.
 The crop repair moves both Auto-AVSR (26.35 -> 25.29%) and the lean system (24.52 -> 23.77%) by about a point in
 the point estimate; neither interval excludes zero. The gain of the phone route over Auto-AVSR's own 1-best holds on
 the repaired crops (-1.52). Pool oracle 14.46% (14.31% on raw crops).
+
+### What the phones -> 9B round trip adds: a direct baseline, 2026-12-18
+
+The declared reference baseline: Auto-AVSR's own word hypotheses as the candidates (the best word hypothesis behind
+each of the 20 distinct phone strings, so the same 20 per clip the 9B decoded), no phones -> 9B generation and no
+ranker pass; same reranker and features (9B LM, both masked LMs, head C's CTC evidence of the candidate's dictionary
+phones, Auto-AVSR's beam score as the path score). 43,017 sentences needed new LM scores.
+
+| Candidates (CV picks the configuration) | per clip | Seamless CV | test | vs lean (95% CI) | pool oracle |
+|---|---|---|---|---|---|
+| lean: Auto-AVSR phones through the 9B | 19.3 | 39.48% | 24.52% | | 14.31% |
+| direct: its word hypotheses, no round trip | 20.0 | 38.85% | 24.25% | -0.26 (-0.76 to +0.22) | 13.92% |
+| both | 23.3 | 39.09% | 24.12% | -0.40 (-0.80 to -0.01) | 13.74% |
+
+The round trip adds nothing measurable: the direct list is at least as good on Seamless (-0.63 CV, and it has no
+runaway generations) and ties on test. The whole gain over Auto-AVSR's 1-best (26.36%) is the rescoring: sentence
+language models plus head C's phone evidence. In this system the 9B earns its place as a sentence LM (7.5 ms per
+sentence), not as a phone decoder (65 ms per path with the ranker). Cost per clip, from the audit's unit timings:
+about 0.25 GPU-seconds (beam 0.05, 9B LM over 20 sentences 0.15, masked LMs 0.02, head) against 1.5 for the lean
+system and 10.5 for seven sources.
