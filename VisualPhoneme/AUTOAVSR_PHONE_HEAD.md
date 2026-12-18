@@ -765,3 +765,25 @@ One pre-declared test read (window 8; gate for a full pipeline rerun: Auto-AVSR 
 
 Gate missed (25.59%): translation jitter is real but explains about 1 point of the ~6-point gap. The rest must be
 per-clip geometry (scale, rotation, position), image quality, or the port. No pipeline rerun on stabilisation alone.
+
+### Port check on WildVSR and a crop-geometry search, 2026-12-18
+
+Port check (`VisualPhoneme/prepare_wildvsr.py`, `checkpoints/autoavsr-joint-wildvsr-20261218`): WildVSR ships the
+authors' own 96x96 mouth crops (2,854 clips, 4.80 hours). Our Auto-AVSR port, joint beam, no LM, scores **38.45%**
+there (47,886 words) against the published 38.6%. So the port is right, and the 26.36% on LRS3 test against
+20.3-20.6% with the authors' preprocessing is the third-party test crops, about 6 points that every system built on
+these crops inherits. WildVSR is the one set here with trustworthy crops and a published baseline.
+
+Crop-geometry search on non-test clips (scratch script; 25 variants per clip = zoom 0.86 / 0.93 / 1 / 1.08 / 1.16 x
+shift 0 or 4 px in four directions; pick the variant with the highest mean frame confidence of the frozen word CTC,
+no labels; greedy word-CTC WER):
+
+| Clips | as is | confidence pick | per-clip oracle | best single variant |
+|---|---|---|---|---|
+| 600 own LRS3 trainval crops (encoder-seen) | 16.13% | 15.48% | 11.39% | 15.89% |
+| same + random per-clip zoom/shift | 16.58% | 16.30% | 11.57% | 16.58% |
+| 800 Seamless crops (unseen), stabilised | 43.64% | 42.48% | 32.99% | 43.46% |
+| same + random per-clip zoom/shift | 45.26% | 43.59% | 33.98% | 45.02% |
+
+The pick moves 96-97% of clips and gains 0.3-1.7 points; no single global correction helps. The per-clip oracle is
+4.7-11 points lower: crop variants disagree a lot, and confidence finds little of it.
