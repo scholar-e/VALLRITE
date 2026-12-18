@@ -24,6 +24,8 @@ from CompetitiveWordDecoder.train_vallr_clean import edit_distance
 from VisualPhoneme.blank_losses import expected_phone_count
 from VisualPhoneme.data import PHONE_TO_ID
 from VisualPhoneme.prepare_lrs3 import transcript_phones
+from VisualPhoneme.train_autoavsr_phone_head import Split, build_head
+from VisualPhoneme.train_phone_attention import PhoneAttention, teacher_batch
 
 LOGGER = logging.getLogger(__name__)
 P = "checkpoints/decoder-qwen9b-headC-pretrainall-20261207-pipeline"
@@ -76,6 +78,30 @@ def agreement(clip: dict) -> list[list[float]]:
     return np.stack([d[:, 0] - d[:, 0].min(), d.min(1), d @ weights], 1).tolist()
 
 
+@torch.inference_mode()
+def attention_evidence(model: PhoneAttention, split: Split, clips: list[dict]) -> None:
+    """group["attention"]: teacher-forced log probability of the candidate's dictionary phones (and the end mark)
+    under a phone attention decoder. Adds two features."""
+    index = {row["clip_id"]: i for i, row in enumerate(split.rows)}
+    for clip in clips:
+        features, lengths, _, _ = split.batch([index[clip["clip_id"]]], model.head.upsample)
+        _, memory, padding = model.encode(features, lengths // model.head.upsample)
+        phones = [[PHONE_TO_ID[p] for p in transcript_phones(" ".join(g["words"]))[0]] for g in clip["groups"]]
+        inputs, targets = teacher_batch(phones, "cpu")
+        logits = model.decode(inputs, memory.expand(len(phones), -1, -1), padding.expand(len(phones), -1)).float()
+        logits[..., 0] = -math.inf  # the blank is never a decoder output
+        steps = logits.log_softmax(-1).gather(-1, targets.clamp_min(0)[..., None])[..., 0]
+        scores = steps.masked_fill(targets < 0, 0.0).sum(1)  # padded steps gather the blank's -inf
+        if clip is clips[0]:  # self-check: padding to the longest candidate does not change a shorter one's score
+            short = min(range(len(phones)), key=lambda i: len(phones[i]))
+            alone = model.decode(inputs[short:short + 1, :len(phones[short]) + 1], memory, padding).float()
+            alone[..., 0] = -math.inf
+            alone = alone.log_softmax(-1).gather(-1, targets[short:short + 1, :len(phones[short]) + 1, None]).sum()
+            assert abs(float(alone) - float(scores[short])) < 1e-3, (float(alone), float(scores[short]))
+        for group, score in zip(clip["groups"], scores.tolist()):
+            group["attention"] = score
+
+
 def clip_features(clip: dict, expected_phones: float) -> torch.Tensor:
     groups = clip["groups"]
     finite = [g["ctc"] for g in groups if math.isfinite(g["ctc"])] or [0.0]
@@ -108,6 +134,9 @@ def clip_features(clip: dict, expected_phones: float) -> torch.Tensor:
         rows.append(row)
     if AGREE:
         rows = [row + extra for row, extra in zip(rows, agreement(clip))]
+    if "attention" in groups[0]:
+        best = max(g["attention"] for g in groups)
+        rows = [row + [g["attention"] - best, g["attention"] / (g["phones"] + 1)] for row, g in zip(rows, groups)]
     return torch.tensor(rows, dtype=torch.float32)
 
 
@@ -190,6 +219,8 @@ def main() -> None:
                         "agreement features with Auto-AVSR's word N-best (only its dictionary phones are used)")
     parser.add_argument("--extra-source", nargs="+", default=[], metavar="NAME=PIPELINE_DIR", help="further pool "
                         "sources: 9B pipeline directories with phones20/SET/decodeK/ranked and lm-*.jsonl")
+    parser.add_argument("--attention", type=Path, help="train_phone_attention.py output directory: add its decoder's "
+                        "teacher-forced score of each candidate's phones as evidence")
     parser.add_argument("--only", nargs="+", metavar="NAME", help="keep only these pool sources")
     parser.add_argument("--drop-capped", action="store_true", help="leave out 9B generations that ran into the "
                         "token cap (runaway repeats: one such pick adds hundreds of errors)")
@@ -223,14 +254,28 @@ def main() -> None:
             AGREE[r["clip_id"]] = [(h["score"], [PHONE_TO_ID[p] for p in h["phones"]]) for h in r["nbest"]]
         NAMES.extend(["agree_first", "agree_least", "agree_mean"])
     lm = pooled.read_lm([Path(p) for p in LM_FILES])
+    attention = None
+    if args.attention:
+        checkpoint = torch.load(args.attention / "best.pt", map_location="cpu", weights_only=True)
+        config = checkpoint["config"]
+        attention = PhoneAttention(build_head(config["head_config"], 768), config["decoder_layers"],
+                                   config["head_config"]["dropout"]).eval()
+        attention.load_state_dict(checkpoint["model"])
+        NAMES.extend(["attention", "attention_per_phone"])
+
+    def evidence(clips: list[dict], directory: Path) -> list[dict]:
+        if attention:
+            attention_evidence(attention, Split(directory, torch.device("cpu")), clips)
+        return clips
+
     posteriors = rescoring.phone_posteriors(args.head, args.features)
-    test = featurise(sum((pooled.load_half(h, posteriors, lm)[:args.limit] for h in ("select", "report")), []),
-                     posteriors)
+    test = featurise(evidence(sum((pooled.load_half(h, posteriors, lm)[:args.limit] for h in ("select", "report")),
+                                  []), args.features), posteriors)
     seamless, cache = [], {}
     for name, directory in SETS.items():
         cache.setdefault(directory, rescoring.phone_posteriors(args.head, Path(directory)))
-        seamless += featurise(pooled.load_half(name, cache[directory], lm, args.hypotheses)[:args.limit],
-                              cache[directory])
+        seamless += featurise(evidence(pooled.load_half(name, cache[directory], lm, args.hypotheses)[:args.limit],
+                                       Path(directory)), cache[directory])
     LOGGER.info("%d Seamless clips, %d test clips, %.1f candidates each, %d features", len(seamless), len(test),
                 sum(len(c["groups"]) for c in seamless) / len(seamless), len(NAMES))
     grid_picks = pooled.chosen(test, GRID_WEIGHTS)

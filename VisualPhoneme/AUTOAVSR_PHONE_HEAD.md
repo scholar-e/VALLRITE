@@ -909,3 +909,8 @@ language models plus head C's phone evidence. In this system the 9B earns its pl
 sentence), not as a phone decoder (65 ms per path with the ranker). Cost per clip, from the audit's unit timings:
 about 0.25 GPU-seconds (beam 0.05, 9B LM over 20 sentences 0.15, masked LMs 0.02, head) against 1.5 for the lean
 system and 10.5 for seven sources.
+
+Phone verifier, declared before running: add the phone attention decoder's teacher-forced score of each candidate's
+dictionary phones (`--attention checkpoints/phone-attention-pretrainall-20261207`, two features) to the direct
+candidates. Gate: Seamless CV 38.65% or lower (direct alone 38.85%; this pool has no runaway generations, so plain
+CV is usable). The test number counts as a comparison with direct (24.25%) only if the gate is met.
