@@ -792,3 +792,59 @@ Gate declared before the one test read of this search (stabilised test crops, gr
 pick must reach 29.5% or lower; only then decode the picked variants with the joint beam, and rerun the pipeline only
 if that reaches the earlier gate of 25.3%. The per-clip oracle and best single variant on test are labelled
 diagnostics and select nothing.
+
+Averaging instead of picking (non-test clips, same samples; mean encoder output over the variants, then greedy word
+CTC): worse everywhere. Own LRS3 crops 16.11% as is, 16.27% with a horizontal flip, 16.07% over 5 shifts, 16.67%
+over 5 zooms, 16.68% over all 25, 16.61% over all 25 with flips; Seamless 43.63 / 44.43 / 44.61 / 45.40 / 45.53 /
+45.51%. Frame-level averaging blurs the CTC spikes, whose timing differs between variants. Dropped; variants can
+only be combined at the hypothesis level.
+
+Test read of the pick (stabilised test crops, greedy): 30.53% as is, **28.57%** picked (98% of clips moved); first
+gate met. Labelled diagnostics: per-clip oracle 20.92%, best single variant (0.93, 0, -4) 30.49%. 433 of 1,321 picks
+are the smallest zoom (0.86, the grid edge).
+
+Joint beam on the picked crops (`checkpoints/autoavsr-joint-test-stab8-geo-20261218`): **25.29%** (raw crops 26.35%,
+stabilised only 25.59%); the 25.3% gate is met by 0.01. Rerun declared before reading: the Auto-AVSR phone source
+alone through the 9B (the lean system below, reranker fitted on the unchanged Seamless sets) on the picked test
+crops, against the same system on the raw crops. One read.
+
+### Architecture review by three subagents, 2026-12-18
+
+Cost and ablation audit (`checkpoints/arch-audit-ladder/ladder.txt`; 63 rungs, 5-fold Seamless CV at hidden=16
+l2=1e-4, test on all 1,321 clips as a labelled diagnostic; its harness reproduces 43.84 / 28.71% and 39.67 / 24.38%):
+
+- Cost per test clip (2.3 s of video): 10.5 GPU-seconds for seven sources, 8.9 for six. The 9B is 93%: decoding the
+  phone paths 57%, the ranker pass 32%. Encoder, recognisers and masked LMs together are under 1 second.
+- In the seven-source system the six own recognisers add nothing measurable: the Auto-AVSR phone source alone,
+  without agreement features, gives CV 39.56% and test 24.50% (+0.11, CI -0.33 to +0.55) at 1.5 GPU-seconds. Head C's
+  CTC evidence is the one own-model feature that still counts there (0.1-0.4).
+- The ranker pass has no measurable effect (six sources +0.15, CI -0.22 to +0.53; seven -0.03). BERT and consensus
+  neither. RoBERTa and the 9B LM each count (about +0.4 without either); no LM at all costs 2.1-2.2.
+- Own sources are redundant: the new generation alone 29.00% against 28.71%; best single source 29.54%; 10 paths per
+  source +0.28.
+- Plain Seamless CV is noisy: 39 of the 9B's generations ran to the 256-token cap; picking one adds about 250 errors
+  on one clip (+0.36 CV). Reranker seeds 0/1/2 give 39.67 / 40.03 / 39.98% on seven sources; the BERT gain logged
+  on 2026-12-15 (43.99 -> 43.84%) disappears with errors capped at the clip length. Dropping capped generations
+  needs no reference: 43.74 / 28.62% and 39.73 / 24.18%. New reranker options: `--drop-capped`, `--only NAME...`.
+
+Recogniser study (`checkpoints/arch-recogniser-diag`; PER = phone error rate; test reads are diagnostics):
+
+- Top-path PER on test / Seamless b1a: our attention decoder 23.66 / 35.98%, head C 25.08 / 36.22%, Auto-AVSR words
+  mapped to phones 19.63 / 31.38%.
+- The cap is the frozen encoder on unseen clips: on encoder-seen LRS3 validation our decoder scores 11.81% and
+  Auto-AVSR's own CTC 12.49%; both double on test (23.66%, 25.00%). The head does not overfit (11.32% on its own
+  training clips). Every LRS3 clip available to train a head is encoder-seen.
+- Auto-AVSR's attention decoder buys 5.4 points over its CTC on test; ours buys 1.4.
+- Not search (the reference never outscores our top path under our model), not lexical consistency (91.7% of top
+  paths already parse into known words; phone 5-gram and lexicon rescoring move test by at most 0.3).
+- One decoder at beam 60 has a better oracle PER than the three new recognisers' union at the same 60 paths (14.77
+  against 15.30%; all six 14.57%). Word error through the 9B not measured.
+- Two trained variants missed the declared gate (b1a PER 34.98% or lower; baseline 35.98%): phone-piece output units
+  35.52%, Gaussian feature noise 35.98%.
+
+Who proposes the picks (CPU, test, labelled diagnostic): 1,244 of the 1,321 seven-source picks are sentences in
+Auto-AVSR's own word 60-best (1,145 in its 5-best); of the 487 picks that differ from its 1-best, 410 are. Its word
+N-best oracle is 18.36% (5), 13.92% (20), 11.87% (60); the 9B's decodes of its 20 phone paths have 14.31%.
+Reference baseline declared before reading: the same 20 hypotheses per clip as candidates directly, without the
+phones -> 9B round trip (`checkpoints/autoavsr-word-direct-20261218`), same features and reranker, against the lean
+system. It measures what the round trip adds beyond language-model rescoring.

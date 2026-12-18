@@ -7,10 +7,11 @@ cd /home/elinzi/Coding/VALLRITE
 QPY=.venv-qwen/bin/python GPU="tools/with-vpa-gpu .venv-vpa-gpu/bin/python"
 B0=datasets/seamless-interaction/prepared/batch0000/features/train B1=datasets/seamless-interaction/prepared/batch0001/features/train
 ADAPTER=checkpoints/decoder-qwen9b-headC-20261126/adapter
-S=checkpoints/autoavsr-word-nbest60-20261216 PIPE=checkpoints/autoavsr-word-source-20261216-pipeline9b
+S=${S:-checkpoints/autoavsr-word-nbest60-20261216} PIPE=${PIPE:-checkpoints/autoavsr-word-source-20261216-pipeline9b}
+FEATURES=${FEATURES:-checkpoints/autoavsr-features-20261102/test $B0 $B1}  # S, PIPE, FEATURES, SETS: overrides for other crops
 LIKE=checkpoints/posterior-headC-pretrainall-20261207/phones20  # clip lists and references of each set
 test -f $S/nbest.jsonl || timeout 5400 $GPU -m VisualPhoneme.export_autoavsr_word_nbest --top-n 60 \
-  --features checkpoints/autoavsr-features-20261102/test $B0 $B1 --output $S > $S.stdout 2>&1
+  --features $FEATURES --output $S > $S.stdout 2>&1
 for NAME in ${SETS:-select report seamless seamless-b0r seamless-b1a seamless-b1b}; do
   mkdir -p $S/$NAME
   $QPY - $S $LIKE $NAME <<'PY'

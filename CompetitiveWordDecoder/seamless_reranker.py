@@ -190,6 +190,9 @@ def main() -> None:
                         "agreement features with Auto-AVSR's word N-best (only its dictionary phones are used)")
     parser.add_argument("--extra-source", nargs="+", default=[], metavar="NAME=PIPELINE_DIR", help="further pool "
                         "sources: 9B pipeline directories with phones20/SET/decodeK/ranked and lm-*.jsonl")
+    parser.add_argument("--only", nargs="+", metavar="NAME", help="keep only these pool sources")
+    parser.add_argument("--drop-capped", action="store_true", help="leave out 9B generations that ran into the "
+                        "token cap (runaway repeats: one such pick adds hundreds of errors)")
     parser.add_argument("--baseline", type=Path, help="earlier test-selected.jsonl to compare the test picks with")
     parser.add_argument("--config", help='skip CV and use this configuration, e.g. "hidden=16 l2=0.0001"')
     parser.add_argument("--dump", type=int, metavar="K", help="write lists.jsonl: each clip's top K candidates by "
@@ -205,6 +208,13 @@ def main() -> None:
         NAMES.extend(f"{name}_{kind}" for kind in ("present", "decoder", "path"))
         LM_FILES.extend(str(path) for path in sorted(Path(directory).glob("lm-*.jsonl")))
     pooled.SOURCES.update(EXTRA)
+    pooled.DROP_CAPPED = args.drop_capped
+    for name in [] if not args.only else [s for s in SOURCE_NAMES if s not in args.only]:
+        del pooled.SOURCES[name]
+        SOURCE_NAMES.remove(name)
+        for kind in ("present", "decoder", "path"):
+            NAMES.remove(f"{name}_{kind}")
+    assert pooled.SOURCES, "--only left no source"
     for number, path in enumerate(args.mlm):
         MLM.append({(r := json.loads(line))["text"]: (r["pll"], r["tokens"]) for line in path.open()})
         NAMES.extend([f"pll{number}", f"pll{number}_per_token"])

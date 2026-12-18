@@ -23,6 +23,7 @@ SOURCES = {"headC": Path("checkpoints/decoder-qwen9b-headC-20261126-pipeline"),
            "attention1": Path("checkpoints/phone-attention-20261130-pipeline9b"),
            "attention2": Path("checkpoints/phone-attention-seed2-20261130-pipeline9b")}
 HYPOTHESES = Path("checkpoints/posterior-headC-20261106/phones20")
+DROP_CAPPED = False  # seamless_reranker --drop-capped: leave out 9B generations that ran into the token cap
 BASE = rescoring.FEATURES + ("lm",)
 VARIANTS = {"base": BASE, "sources": BASE + ("sources",),
             "decoder": ("ctc", "decoder", "words", "unknown", "lm"),
@@ -40,6 +41,8 @@ def load_half(half: str, posteriors: dict, lm: dict, hypotheses: Path = HYPOTHES
         for chunk in range(4):
             for line in (run / "phones20" / half / f"decode{chunk}" / "ranked" / "scores.jsonl").read_text().splitlines():
                 item = json.loads(line)
+                if DROP_CAPPED and item["hit_generation_cap"]:
+                    continue
                 item.update(phone_rank=item["phone_rank"] + 20 * number + 5 * chunk, source=name)
                 by_clip.setdefault(item["clip_id"], []).append(item)
     return rescoring.attach(by_clip, hypotheses / half / "phone-hypotheses.jsonl", posteriors, lm)
