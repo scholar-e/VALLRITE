@@ -929,3 +929,12 @@ top-3 paths of the Auto-AVSR source followed by head C's top-3 (`--evidence`). H
 **23.93%**, -0.46 vs the reranker's 24.38% (CI -0.89 to -0.03; 94 better, 73 worse). With head C's evidence only,
 the same retrain gave 24.53% (+0.14). A small gain whose interval just clears zero; it is one of several test
 comparisons made this week, so it is not yet a settled improvement.
+
+### The direct system on WildVSR, declared before running, 2026-12-18
+
+WildVSR has trustworthy crops and a published baseline, and no clip of it has been used to fit or choose anything
+here. One read: the direct system (`CompetitiveWordDecoder/direct_source.py` candidates from Auto-AVSR's 60-best, 9B
+LM, both masked LMs, head C's phone evidence; reranker fitted on the Seamless sets only, configuration hidden=64
+l2=1e-4 as CV chose for the direct pool) on all 2,854 clips, against Auto-AVSR's own joint-beam 1-best there (38.45%).
+Reranker option `--test-hypotheses` points it at another test set; the feature cache derives dictionary phones when a
+manifest has none.

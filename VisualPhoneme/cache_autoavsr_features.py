@@ -16,6 +16,7 @@ import torch
 
 from VisualPhoneme.autoavsr_encoder import autoavsr_video_transform, load_autoavsr_ctc
 from VisualPhoneme.data import PHONE_TO_ID
+from VisualPhoneme.prepare_lrs3 import transcript_phones
 from VisualPhoneme.atomic_io import atomic_write_text
 from VisualPhoneme.thermal import ThermalGuard
 
@@ -93,7 +94,8 @@ def main() -> None:
             (destination / "features.tmp.npy").rename(destination / "features.npy")
             atomic_write_text(destination / "index.jsonl", "".join(json.dumps({
                 "clip_id": row["clip_id"], "offset": start, "frames": int(row["frames"]),
-                "phone_ids": [PHONE_TO_ID[phone] for phone in row["phonemes"]],
+                "phone_ids": [PHONE_TO_ID[phone] for phone in  # a manifest without phones: dictionary phones
+                              row.get("phonemes") or transcript_phones(row["transcript"])[0]],
                 "transcript": row["transcript"],
             }) + "\n" for row, start in zip(rows, offsets)))
             atomic_write_text(destination / "source.json", json.dumps({

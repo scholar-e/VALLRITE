@@ -213,6 +213,8 @@ def main() -> None:
     parser.add_argument("--head", type=Path, default=Path("checkpoints/autoavsr-phone-C-pretrainall-20261207/best.pt"))
     parser.add_argument("--features", type=Path, default=Path("checkpoints/autoavsr-features-20261102/test"))
     parser.add_argument("--hypotheses", type=Path, default=Path("checkpoints/posterior-headC-20261106/phones20"))
+    parser.add_argument("--test-hypotheses", type=Path, default=pooled.HYPOTHESES, help="clip lists and references "
+                        "of the two test halves (another test set: its clips as select, an empty report)")
     parser.add_argument("--limit", type=int, help="smoke test: first N clips of each set")
     parser.add_argument("--mlm", type=Path, nargs="+", default=[], help="mlm_sentence_scores.py output: add masked-LM PLL features")
     parser.add_argument("--agreement", type=Path, help="export_autoavsr_word_nbest.py nbest.jsonl: add phone-"
@@ -269,8 +271,8 @@ def main() -> None:
         return clips
 
     posteriors = rescoring.phone_posteriors(args.head, args.features)
-    test = featurise(evidence(sum((pooled.load_half(h, posteriors, lm)[:args.limit] for h in ("select", "report")),
-                                  []), args.features), posteriors)
+    test = sum((pooled.load_half(h, posteriors, lm, args.test_hypotheses)[:args.limit] for h in ("select", "report")), [])
+    test = featurise(evidence(test, args.features), posteriors)
     seamless, cache = [], {}
     for name, directory in SETS.items():
         cache.setdefault(directory, rescoring.phone_posteriors(args.head, Path(directory)))
