@@ -732,3 +732,36 @@ as the shuffled chooser (9,127 lists, full epoch, 4 orders at test, same 400 hol
 reranker's 24.38% (CI -0.45 to +0.74; 155 better, 154 worse). A tie: the 2.5-point holdout gain on Seamless does not
 carry to LRS3. The reranker alone (24.38%) stays the system. The chooser's phone evidence is still head C's top-3
 paths, not Auto-AVSR's.
+
+### Test-crop jitter and a stabiliser (`VisualPhoneme/stabilise_crops.py`), 2026-12-18
+
+Literature check (subagent, URLs in the session notes): with the authors' preprocessing this model family scores
+20.3-20.6% on LRS3 test without a language model (auto_avsr model zoo, eval default `lm_weight=0`; LRS-VoxMM report),
+and the published LM is worth about 0.5-1.4 points. Our 26.36% therefore points at the third-party test crops
+(`mattymchen/lrs3-test`, undocumented pipeline), not at the missing LM as AUTOAVSR_REPRODUCTION.md concluded. No
+legitimate source of raw LRS3 test video was found.
+
+Measured here (phase correlation between neighbouring frames, high-frequency part of the trajectory, rms px;
+quartiles p50 / p75 / p90): third-party test crops 1.90 / 4.35 / 8.38; our own LRS3 trainval crops 1.52 / 2.54 / 3.93.
+
+Sensitivity on non-test clips (greedy word-CTC WER of the frozen Auto-AVSR model; Gaussian per-frame shifts):
+
+| Clips | clean | jitter 1 px | 2 px | 4 px | 4 px, stabilised |
+|---|---|---|---|---|---|
+| 600 own LRS3 trainval crops (encoder-seen) | 16.36% | 16.73% | 20.68% | 35.19% | 17.52% |
+| 600 Seamless crops (unseen) | 44.75% | 48.30% | 53.41% | 66.53% | 46.62% |
+
+Stabiliser: shift each frame onto the moving average of its phase-correlation trajectory. Window chosen on non-test
+clips (5 / 8 / 12 / 25 frames: clean LRS3 17.58 / 17.64 / 17.92 / 18.52% against 17.01% unstabilised; clean Seamless
+43.99 / 44.08 / 43.83 / 44.07% against 44.89%; half-jittered mixes recovered to within 1 point): window 8.
+It costs about 0.6 on clean own LRS3 crops and gains about 0.8 on Seamless crops.
+
+One pre-declared test read (window 8; gate for a full pipeline rerun: Auto-AVSR joint WER 25.3% or lower):
+
+| Auto-AVSR on LRS3 test | third-party crops | stabilised | difference (95% CI) |
+|---|---|---|---|
+| greedy word-CTC | 31.72% | 30.54% | -1.19 (-1.90 to -0.47) |
+| joint beam, no LM | 26.35% | 25.59% | -0.76 (-1.65 to +0.14) |
+
+Gate missed (25.59%): translation jitter is real but explains about 1 point of the ~6-point gap. The rest must be
+per-clip geometry (scale, rotation, position), image quality, or the port. No pipeline rerun on stabilisation alone.

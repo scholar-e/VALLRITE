@@ -45,10 +45,14 @@ RICH = False  # --rich
 WEIGHTS = (0.0, 0.1, 0.2, 0.3, 0.5, 0.75, 1.0, 1.5, 2.0, 3.0, 5.0, 10.0, 1e6)  # 1e6 = chooser alone
 
 
-def phone_evidence(directory: Path) -> dict[str, list[str]]:
-    """clip_id -> top 3 phone paths (reference fields in the file are never read)."""
-    return {(r := json.loads(line))["clip_id"]: [" ".join(h["phones"]) for h in r["phone_hypotheses"][:3]]
-            for path in directory.glob("*/phone-hypotheses.jsonl") for line in path.open()}
+def phone_evidence(directories: list[Path]) -> dict[str, list[str]]:
+    """clip_id -> top 3 phone paths of each directory in turn (reference fields in the files are never read)."""
+    evidence = {}
+    for directory in directories:
+        for path in sorted(directory.glob("*/phone-hypotheses.jsonl")):
+            for r in map(json.loads, path.open()):
+                evidence.setdefault(r["clip_id"], []).extend(" ".join(h["phones"]) for h in r["phone_hypotheses"][:3])
+    return evidence
 
 
 @functools.cache
@@ -229,6 +233,8 @@ def main() -> None:
     parser.add_argument("--permutations", type=int, default=1, help="test-time candidate orders to average")
     parser.add_argument("--generate", action="store_true", help="train to write the transcript; see module doc")
     parser.add_argument("--rich", action="store_true", help="per-candidate phones and source count; see module doc")
+    parser.add_argument("--evidence", type=Path, nargs="+", default=[HYPOTHESES], help="phones20-style directories "
+                        "(SET/phone-hypotheses.jsonl); the prompt lists the top 3 phone paths of each, in this order")
     parser.add_argument("--seed", type=int, default=0, help="LoRA init, training order and training shuffles")
     parser.add_argument("--combine", nargs="+", metavar="DIR[,DIR]", help="CPU only; see module doc")
     parser.add_argument("--baseline", type=Path, help="--combine: earlier test-chooser.jsonl to compare with")
@@ -241,7 +247,7 @@ def main() -> None:
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(filename)s:%(lineno)d %(message)s", force=True,
                         handlers=[logging.FileHandler(args.output / "chooser.log"), logging.StreamHandler()])
     rows = [json.loads(line) for line in args.lists.open()]
-    evidence = phone_evidence(HYPOTHESES)
+    evidence = phone_evidence(args.evidence)
     test = [r for r in rows if r["split"] == "test"][:args.limit]
     seamless = [r for r in rows if r["split"] != "test"]
     random.Random(0).shuffle(seamless)
