@@ -1027,6 +1027,10 @@ The gain on LRS3 test is a repair of those crops, not a general improvement.
 in point estimates (24.25 -> 23.33 -> 22.96); only the sum is outside noise, each step alone is not.
 `checkpoints/seamless-reranker-direct-stab8geo-20261218`, `checkpoints/listwise-chooser-direct-stab8geo-20261218`.
 
+(b), diagnostic: the same picked test candidates with the reranker fitted on raw Seamless crops give 23.44%, against
+(a) +0.11 (CI -0.19 to +0.44; 41 better / 45 worse). The repair is needed on the test side only; the fitting clips
+can stay as they are (which also follows from item 2).
+
 **4. What each scorer earns in the direct system** (raw crops; `--drop`, each run refitted with full CV; WildVSR
 with the configuration CV chose; test columns are diagnostics):
 
@@ -1039,11 +1043,26 @@ with the configuration CV chose; test columns are diagnostics):
 | masked LMs and phone evidence | 39.63% (+0.78) | 25.12% (+0.87, CI +0.41 to +1.36) | 36.89% (+0.31, CI +0.10 to +0.51) |
 | Auto-AVSR beam score | 40.53% (+1.68) | 26.00% (+1.74, CI +1.08 to +2.40) | 36.89% (+0.31, CI +0.11 to +0.51) |
 | 9B LM and masked LMs | 40.91% (+2.06) | 26.35% (+2.10, CI +1.48 to +2.74) | 38.46% (+1.89, CI +1.60 to +2.17) |
+| all three (beam score only) | 40.70% (+1.85) | 26.58% (+2.33, CI +1.70 to +2.99) | 38.45% (+1.88, CI +1.59 to +2.16) |
 
 The language-model evidence as a whole is the gain (without it the system is Auto-AVSR's 1-best: 26.36% / 38.45%);
 the 9B LM and the two masked LMs largely replace each other (either alone keeps most of it). An all-9B scorer set
 (no masked LMs) costs 0.6 on Seamless; a set without the 9B (masked LMs only, about 0.1 GPU-s per clip) costs 0.2.
-Head C's phone evidence is worth 0.3 on Seamless and 0.2 on WildVSR and nothing measurable on LRS3 test.
+Head C's phone evidence is worth 0.3 on Seamless and 0.2 on WildVSR and nothing measurable on LRS3 test, and only
+beside a language model: without one it does not help (40.91% with it, 40.70% without).
+
+**5. Wide beam through the 9B (declared test read).** Both arms: 60 phone paths per clip through the same 9B decode
+and ranker pass, reranker fitted on seamless-b1a only (2,535 clips).
+
+| | candidates per clip | b1a 5-fold CV | LRS3 test | pool oracle |
+|---|---|---|---|---|
+| three new recognisers, 20 paths each | 32.1 | 44.82% (hidden=0 l2=1e-4) | 29.42% | 19.69% |
+| one attention decoder, beam 60, 60 paths | 44.8 | 44.97% (hidden=16 l2=1e-3) | 29.33% | 19.10% |
+
+Paired test difference -0.09 (CI -0.59 to +0.42; 124 better / 121 worse), CV apart by 0.15: equal by the declared
+rule. The exported paths reproduce the PER figures of item 6 (test top 23.61%, oracle@60 14.77%; b1a 35.89 / 23.19%).
+What this saves is models, not GPU time: the beam-60 decode costs 0.18 s per clip against 0.08 for each beam-20
+decoder, and the 9B cost (60 paths) is the same. `tools/run-wide-beam`, `checkpoints/wide-beam-20261218`.
 
 **6. Subagent figures recomputed from the saved outputs** (PER and WER with the repository's own functions):
 
@@ -1061,7 +1080,42 @@ Lexicon decoder LM text: none of the 491 test sentences of eight or more words o
 sentences occur as whole lines ("thank you very much"). Its tuning used seamless-b1b rows :400 only. The decoder
 itself was not rerun.
 
+The audit's reranker rungs rerun with `seamless_reranker.py` (`--drop`, `--drop-capped`, `--only`). CV at the
+audit's fixed configuration (hidden=16 l2=1e-4), then what full CV chooses here:
+
+| rung | audit CV / test | rerun CV, same configuration | rerun, configuration by CV: CV / test |
+|---|---|---|---|
+| six sources, capped generations dropped | 43.74 / 28.62% | 43.74% | 43.53 / 28.66% |
+| seven sources, capped dropped | 39.73 / 24.18% | 39.73% | 39.69 / 24.28% |
+| three new recognisers only | 44.84 / 29.00% | 44.84% | 44.68 / 28.97% |
+| six sources without the 9B ranker pass | 44.55 / 28.87% | 44.51% | 44.26 / 29.40% |
+| six, no 9B LM and no masked LMs | 45.32 / 30.89% | not run | test at the audit's configuration 30.89% |
+| seven, no 9B LM and no masked LMs | 41.10 / 26.49% | not run | test at the audit's configuration 26.42% |
+
+One figure moves: without the ranker pass (36% of the 9B's time) the test cost here is +0.67 against the six-source
+28.73% (CI +0.26 to +1.08; 74 better / 119 worse), not the audit's +0.25; CV says +0.7 in both.
+
 GPU cost of the direct system from the stage logs of full runs: LRS3 test (1,321 clips) encoder 0.002 + 60-best
 beam 0.069 + 9B LM 20 x 8.2 ms + RoBERTa 0.020 + BERT 0.019 = 0.27 s per clip; Seamless 0.25; WildVSR (6 s clips,
 thermal pauses included) 0.60. The geometry pick adds about 0.05 s per clip. Per 20-path source through the 9B on
 test: generate 0.79-0.85 + rank 0.45-0.49 = 1.25-1.34 s per clip. Model loading and CPU stages excluded.
+
+**What the checks change.**
+
+| System (LRS3 test, 1,321 clips) | GPU s / clip | WER |
+|---|---|---|
+| Auto-AVSR joint beam, 1-best | 0.05 | 26.36% |
+| seven sources through the 9B + evidence chooser | 10.5 + chooser | 23.93% |
+| direct, raw crops | 0.27 | 24.25% |
+| direct, repaired test crops | 0.32 | 23.33% (23.44% with the reranker fitted on raw crops) |
+| + chooser (4 passes of the 9B over the top 10, about 0.4 s by file times) | about 0.7 | 22.96% |
+
+Held: the lean and direct systems, the recogniser and lexicon-decoder tables, the audit's CV figures, the direct
+system's cost, "one decoder at a wide beam equals three recognisers" (now through the 9B, not only as oracle phone
+error). Changed: (1) the three small gains stack to 22.96%, the best figure so far, at about 0.7 GPU-s per clip;
+(2) the crop repair is specific to the LRS3 test crops: no gain on our own Seamless crops, a worse 60-best oracle
+there, and no need to repair the fitting clips; (3) dropping the 9B ranker pass costs more on test here (+0.67)
+than the audit reported; (4) in the direct system the 9B LM and the masked LMs are substitutes: an all-9B scorer
+set costs 0.6 on Seamless, a set without the 9B costs 0.2.
+Not checked: the lexicon decoder itself and the seen/unseen PER doubling were not rerun (figures recomputed from
+saved outputs only); a zoom range below 0.86; the stacked system on WildVSR (no repair or chooser run there).
