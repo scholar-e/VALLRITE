@@ -1187,6 +1187,24 @@ sentences stay out of reach. The 0.4 that pooling showed on raw crops in (a) is 
 which agrees with the Seamless CV: the 9B phone decodes add nothing to Auto-AVSR's own hypotheses once those are
 candidates.
 
+**2 (c). Chooser retrained on (b)'s top-10 lists: 23.04%, equal to the direct stack's 22.96%**
+(`checkpoints/combined-stab8geo-20261218/chooser`; same recipe, 9,141 training lists, the same 400 holdout clips;
+`tools/run-combined chooser`):
+
+| | LRS3 test | against |
+|---|---|---|
+| (b), reranker on all eight sources | 23.45% | |
+| chooser alone | 24.44% | (b): +0.99 (CI +0.32 to +1.65; 169 better / 266 worse) |
+| reranker + chooser (weight 10) | 23.04% | (b): -0.42 (CI -0.98 to +0.13; 151 / 147) |
+| | | direct stack, 22.96%: +0.07 (CI -0.46 to +0.60; 119 / 121) |
+
+Holdout 39.83% reranker / 38.16% chooser / 37.47% mixed at weight 10 (direct lists: 39.90 / 37.50 / 37.19). Every
+major option in one system (eight sources, three language models, agreement features, crop repair, chooser) lands
+where the direct stack already was. The six phone sources cost 32 to 34 minutes each on the 1,321 clips, about
+1.5 s a clip each with thermal pauses, against 0.27 s for the direct system and 0.4 s for the chooser; they buy nothing on Seamless CV,
+on raw LRS3 crops within noise, or on repaired crops with or without the chooser. The best system stays direct
+candidates + crop repair + chooser, 22.96%.
+
 **3. The stack on WildVSR: no gain over the plain direct system** (2,854 clips; `tools/run-combined wildvsr*`):
 
 | | WER | against |
