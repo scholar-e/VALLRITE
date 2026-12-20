@@ -1144,3 +1144,12 @@ saved outputs only); a zoom range below 0.86; the stacked system on WildVSR (no 
 
 Not in the pool: the lexicon decoder and the wide-beam recogniser (each replaces a part at equal accuracy and has no
 outputs on the full fitting sets).
+
+### Results, 2026-12-20
+
+**1. Zoom below 0.86: no gain.** With 35 variants the picks spread out (zoom 0.74 / 0.80 / 0.86 / 0.93 / 1 / 1.08 /
+1.16: 13.6 / 10.5 / 19.5 / 17.7 / 13.9 / 10.6 / 14.1% of the 1,321 test clips); the pile-up at 0.86 was partly an
+edge effect, and 24% of clips take one of the two new zooms. The direct system on these picks reads 23.60% against
+23.44% on the 25-variant picks: +0.16 (CI -0.32 to +0.62; 40 better / 56 worse), pool oracle 14.19% against 14.09%.
+By the declared rule the runs below stay on the 25-variant crops. `tools/run-combined zoom`,
+`checkpoints/seamless-reranker-direct-stab8geo35-rawfit-20261220`.

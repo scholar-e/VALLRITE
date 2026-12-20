@@ -123,6 +123,7 @@ sources)
              "new-attention1 phone-attention-pretrainall-20261207 autoavsr-phone-C-pretrainall-20261207 phone-attention-pretrainall-20261207-pipeline9b" \
              "new-attention2 phone-attention-pretrainall-seed2-20261207 autoavsr-phone-C-pretrainall-20261207 phone-attention-pretrainall-seed2-20261207-pipeline9b"; do
     set -- $run; NAME=$1 MODEL=$2 HEADC=checkpoints/$3/best.pt RAW=checkpoints/$4
+    case " ${ONLY:-$NAME} " in *" $NAME "*) ;; *) continue;; esac  # ONLY="NAME...": these sources now, the rest later
     mkdir -p $C/$NAME/phones20
     for n in $SEAMLESS; do ln -sfn $(realpath $RAW/phones20/$n) $C/$NAME/phones20/$n; done
     for half in select=:660 report=660:; do
@@ -165,6 +166,7 @@ PY
       echo "$NAME $half: $(wc -l < $C/$NAME/phones20/$half/decode3/ranked/scores.jsonl) ranked rows"
     done
   done
+  [ -z "${ONLY:-}" ] || { echo "sources $ONLY done"; exit 0; }
   for half in select report; do ln -sf $(realpath $OLD/lm-$half.jsonl) $C/headC/lm-autoavsr-raw-$half.jsonl; done  # SKIP's files the reranker would not read otherwise
   mlm combined-$T checkpoints/mlm-@-direct-$T.jsonl checkpoints/mlm-@-$T.jsonl.new -- $C/*/lm-{select,report}.jsonl
   ;;
