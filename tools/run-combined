@@ -1,0 +1,204 @@
+#!/usr/bin/env bash
+# The 2026-12-20 runs (VisualPhoneme/AUTOAVSR_PHONE_HEAD.md), one stage per call; every stage is resumable.
+#   zoom, zoom-rerank        LRS3 test crops picked from 35 variants (zooms 0.74-1.16); the direct system on them
+#   wildvsr, wildvsr-rerank, wildvsr-chooser
+#                            the stack on WildVSR: crop repair, direct candidates, reranker fitted on the picked
+#                            Seamless clips, the chooser trained 2026-12-18 (evaluation only)
+#   sources, rerank, chooser all options pooled: the six own phone sources on the picked test crops through the 9B,
+#                            pooled with the Auto-AVSR phone source and the direct candidates; reranker fitted on the
+#                            raw Seamless clips (CONFIG = what CV chose for the same pool on raw crops); chooser retrain
+# TAG/DATE name the picked test crops in use: stab8geo/20261218 (25 variants) or stab8geo35/20261220 (ZOOMS set).
+# The *rerank stages are CPU only; run the others behind the GPU lock.
+set -euo pipefail
+cd /home/elinzi/Coding/VALLRITE
+STAGE=$1 TAG=${TAG:-stab8geo} DATE=${DATE:-20261218}
+QPY=.venv-qwen/bin/python PY=.venv-vpa-gpu/bin/python GPU="tools/with-vpa-gpu .venv-vpa-gpu/bin/python"
+L=datasets/lrs3 W=datasets/wildvsr HEAD=checkpoints/autoavsr-phone-C-pretrainall-20261207/best.pt
+ADAPTER=checkpoints/decoder-qwen9b-headC-20261126/adapter
+OLD=checkpoints/autoavsr-word-source-20261216-pipeline9b DIRECT=checkpoints/autoavsr-word-direct-20261218
+PICKED=checkpoints/autoavsr-word-direct-stab8geo-20261218  # direct candidates on the picked Seamless clips
+LIKE=checkpoints/posterior-headC-pretrainall-20261207/phones20  # clip lists and references of each set
+SEAMLESS="seamless seamless-b0r seamless-b1a seamless-b1b"
+SKIP="$($PY -c 'from CompetitiveWordDecoder import seamless_reranker as s; print(" ".join(s.LM_FILES))') $(ls $OLD/lm-*.jsonl) $DIRECT/lm-direct.jsonl"
+reranker() { OMP_NUM_THREADS=2 MKL_NUM_THREADS=2 nice -n 19 $PY -m CompetitiveWordDecoder.seamless_reranker "$@"; }
+lm() {  # OUTPUT SCORES...: 9B LM score of the sentences that SKIP's files lack
+  local out=$1; shift
+  test -f $out && return
+  timeout --signal=TERM --kill-after=30s 7200 tools/with-vpa-gpu $QPY -m CompetitiveWordDecoder.lm_sentence_scores \
+    --scores "$@" --skip $SKIP --batch-size 8 --output $out.tmp > ${out%.jsonl}.log 2>&1
+  mv $out.tmp $out
+}
+mlm() {  # NAME BASE... -- SENTENCES...: masked-LM scores of new sentences after the rows of the BASE files (@ = model)
+  local name=$1 base=() m out; shift
+  while [ "$1" != -- ]; do base+=("$1"); shift; done; shift
+  for m in roberta-large=FacebookAI/roberta-large bert-large-wwm=google-bert/bert-large-uncased-whole-word-masking; do
+    out=checkpoints/mlm-${m%%=*}-$name.jsonl
+    test -f $out && continue
+    timeout 3600 tools/with-vpa-gpu $QPY -m CompetitiveWordDecoder.mlm_sentence_scores \
+      --sentences "$@" --model ${m#*=} --output $out.new > ${out%.jsonl}.log 2>&1
+    cat ${base[@]//@/${m%%=*}} $out.new > $out.tmp
+    mv $out.tmp $out
+  done
+}
+direct() {  # NBEST OUTPUT SEAMLESS_FROM CLIPS...: direct candidates of the test clips; Seamless sets and LM files linked
+  $PY -m CompetitiveWordDecoder.direct_source --nbest $1 --output $2 --clips "${@:4}"
+  for n in $SEAMLESS; do ln -sfn $(realpath $3/phones20/$n) $2/phones20/$n; done
+  for f in $3/lm-*.jsonl; do ln -sf $(realpath $f) $2/$(basename $f); done
+}
+chooser() {  # OUTPUT ARGS...: train (unless OUTPUT/adapter exists) and evaluate; a thermal kill resumes
+  local out=$1 attempt; shift
+  for attempt in 1 2 3 4; do
+    test -f $out/metrics.json && break
+    timeout 21600 tools/with-vpa-gpu $QPY -m CompetitiveWordDecoder.train_listwise_chooser --shuffle --permutations 4 \
+      --max-minutes 300 "$@" --output $out > $out.try$attempt.log 2>&1 || true
+  done
+  test -f $out/metrics.json
+}
+
+T=$TAG-$DATE
+case $STAGE in
+zoom)
+  T=stab8geo35-20261220 F=checkpoints/autoavsr-features-$T N=checkpoints/autoavsr-word-nbest60-$T
+  D=checkpoints/autoavsr-word-direct-stab8geo35-rawfit-20261220
+  test -f $L/manifests/test-stab8-geo35.jsonl || timeout 1800 $GPU -m VisualPhoneme.pick_crop_geometry --window 0 \
+    --zooms 0.74 0.8 0.86 0.93 1.0 1.08 1.16 --manifest $L/manifests/test-stab8.jsonl --data-root $L \
+    --output test-video-stab8-geo35 --output-manifest $L/manifests/test-stab8-geo35.jsonl > $F.pick.log 2>&1
+  test -f $F/test/source.json || timeout 1800 $GPU -m VisualPhoneme.cache_autoavsr_features \
+    --manifest test=$L/manifests/test-stab8-geo35.jsonl --data-root $L --output $F > $F.stdout 2>&1
+  test -f $N/nbest.jsonl || timeout 3600 $GPU -m VisualPhoneme.export_autoavsr_word_nbest --top-n 60 \
+    --features $F/test --output $N > $N.stdout 2>&1
+  direct $N/nbest.jsonl $D $DIRECT select=$LIKE/select/phone-hypotheses.jsonl report=$LIKE/report/phone-hypotheses.jsonl
+  lm $D/lm-geo35.jsonl $D/phones20/{select,report}/decode*/ranked/scores.jsonl
+  mlm direct-$T checkpoints/mlm-@-direct-20261218.jsonl -- $D/lm-geo35.jsonl
+  ;;
+zoom-rerank)
+  T=stab8geo35-20261220 O=checkpoints/seamless-reranker-direct-stab8geo35-rawfit-20261220
+  reranker --features checkpoints/autoavsr-features-$T/test \
+    --mlm checkpoints/mlm-roberta-large-direct-$T.jsonl checkpoints/mlm-bert-large-wwm-direct-$T.jsonl \
+    --extra-source autoavsr=$OLD direct=checkpoints/autoavsr-word-direct-stab8geo35-rawfit-20261220 --only direct \
+    --config "hidden=64 l2=0.0001" --baseline checkpoints/seamless-reranker-direct-stab8geo-rawfit-20261218/test-selected.jsonl \
+    --output $O > $O.stdout 2>&1
+  ;;
+wildvsr)
+  T=$TAG-20261220 F=checkpoints/autoavsr-features-wildvsr-$T N=checkpoints/autoavsr-word-nbest60-wildvsr-$T
+  D=checkpoints/autoavsr-word-direct-wildvsr-$T H=checkpoints/posterior-headC-pretrainall-wildvsr-$T/phones20
+  test -f $W/manifest-$TAG.jsonl || timeout 3600 $GPU -m VisualPhoneme.pick_crop_geometry ${ZOOMS:+--zooms $ZOOMS} \
+    --manifest $W/manifest.jsonl --data-root $W --output crops-$TAG --output-manifest $W/manifest-$TAG.jsonl > $F.pick.log 2>&1
+  test -f $F/wildvsr/source.json || timeout 1800 $GPU -m VisualPhoneme.cache_autoavsr_features \
+    --manifest wildvsr=$W/manifest-$TAG.jsonl --data-root $W --output $F > $F.stdout 2>&1
+  test -f $N/nbest.jsonl || timeout 3600 $GPU -m VisualPhoneme.export_autoavsr_word_nbest --top-n 60 \
+    --features $F/wildvsr --output $N > $N.stdout 2>&1
+  : > $N/empty.jsonl
+  direct $N/nbest.jsonl $D $PICKED select=$W/manifest-$TAG.jsonl report=$N/empty.jsonl
+  lm $D/lm-wildvsr.jsonl $D/phones20/select/decode*/ranked/scores.jsonl
+  mlm direct-wildvsr-$T checkpoints/mlm-@-direct-stab8geo-20261218.jsonl -- $D/lm-wildvsr.jsonl
+  mkdir -p $H
+  test -f $H/select/phone-hypotheses.jsonl || timeout 1800 $GPU -m VisualPhoneme.export_autoavsr_phone_nbest \
+    --head $HEAD --features $F/wildvsr --top-n 20 --output $H/select > $H.stdout 2>&1
+  ;;
+wildvsr-rerank)
+  T=$TAG-20261220 D=checkpoints/autoavsr-word-direct-wildvsr-$T O=checkpoints/seamless-reranker-direct-wildvsr-$T
+  S=checkpoints/autoavsr-features-stab8geo-20261218
+  reranker --features checkpoints/autoavsr-features-wildvsr-$T/wildvsr --test-hypotheses $D/hypotheses \
+    --seamless-features $S/batch0000 $S/batch0001 \
+    --mlm checkpoints/mlm-roberta-large-direct-wildvsr-$T.jsonl checkpoints/mlm-bert-large-wwm-direct-wildvsr-$T.jsonl \
+    --extra-source autoavsr=$OLD direct=$D --only direct --config "hidden=16 l2=0.0001" --dump 10 \
+    --baseline checkpoints/seamless-reranker-direct-wildvsr-20261218/test-selected.jsonl --output $O > $O.stdout 2>&1
+  ;;
+wildvsr-chooser)
+  T=$TAG-20261220 O=checkpoints/listwise-chooser-direct-wildvsr-$T
+  mkdir -p $O
+  ln -sfn $(realpath checkpoints/listwise-chooser-direct-stab8geo-20261218/adapter) $O/adapter
+  chooser $O --lists checkpoints/seamless-reranker-direct-wildvsr-$T/lists.jsonl \
+    --evidence $PICKED/hypotheses checkpoints/autoavsr-word-direct-wildvsr-$T/hypotheses \
+    checkpoints/posterior-headC-pretrainall-stab8geo-20261218/phones20 checkpoints/posterior-headC-pretrainall-wildvsr-$T/phones20
+  ;;
+sources)
+  F=checkpoints/autoavsr-features-$T/test C=checkpoints/combined-$T
+  mkdir -p $C
+  for run in "headC ctc autoavsr-phone-C-masked-20261106 decoder-qwen9b-headC-20261126-pipeline" \
+             "attention1 phone-attention-20261130 autoavsr-phone-C-masked-20261106 phone-attention-20261130-pipeline9b" \
+             "attention2 phone-attention-seed2-20261130 autoavsr-phone-C-masked-20261106 phone-attention-seed2-20261130-pipeline9b" \
+             "new-headC ctc autoavsr-phone-C-pretrainall-20261207 decoder-qwen9b-headC-pretrainall-20261207-pipeline" \
+             "new-attention1 phone-attention-pretrainall-20261207 autoavsr-phone-C-pretrainall-20261207 phone-attention-pretrainall-20261207-pipeline9b" \
+             "new-attention2 phone-attention-pretrainall-seed2-20261207 autoavsr-phone-C-pretrainall-20261207 phone-attention-pretrainall-seed2-20261207-pipeline9b"; do
+    set -- $run; NAME=$1 MODEL=$2 HEADC=checkpoints/$3/best.pt RAW=checkpoints/$4
+    mkdir -p $C/$NAME/phones20
+    for n in $SEAMLESS; do ln -sfn $(realpath $RAW/phones20/$n) $C/$NAME/phones20/$n; done
+    for half in select=:660 report=660:; do
+      ROWS=${half#*=} half=${half%%=*}
+      if [ $MODEL = ctc ]; then  # 20 paths of the CTC head
+        P=$C/paths/$NAME/$half; mkdir -p $C/paths/$NAME
+        test -f $P/phone-hypotheses.jsonl || timeout 1800 $GPU -m VisualPhoneme.export_autoavsr_phone_nbest \
+          --head $HEADC --features $F --rows "$ROWS" --top-n 20 --output $P > $C/paths-$NAME-$half.stdout 2>&1
+      else  # 20 paths of the attention decoder
+        P=checkpoints/$MODEL/$T-$half
+        test -f $P/phone-hypotheses.jsonl || timeout --signal=TERM --kill-after=120s 7200 $GPU \
+          -m VisualPhoneme.train_phone_attention --output checkpoints/$MODEL --head $HEADC --export-only \
+          --export-split $T-$half $F "$ROWS" > $C/paths-$NAME-$half.stdout 2>&1
+      fi
+      cmp <(jq -r .clip_id $P/phone-hypotheses.jsonl) <(jq -r .clip_id $LIKE/$half/phone-hypotheses.jsonl)
+      $PY - $P <<'PY'
+import json, sys
+from pathlib import Path
+out = Path(sys.argv[1])  # phone-hypotheses.jsonl (20 paths) -> chunk0-3.jsonl of 5, as the 9B steps read them
+rows = [json.loads(line) for line in (out / "phone-hypotheses.jsonl").open()]
+assert all(len(row["phone_hypotheses"]) == 20 for row in rows), "the 9B steps need exactly 20 paths"
+for k in range(4):
+    with (out / f"chunk{k}.jsonl").open("w") as handle:
+        for row in rows:
+            part = [dict(h, rank=i, source_rank=h["rank"]) for i, h in enumerate(row["phone_hypotheses"][5 * k:5 * k + 5], 1)]
+            handle.write(json.dumps(dict(row, phone_hypotheses=part)) + "\n")
+PY
+      for k in 0 1 2 3; do  # 9B generation, then the ranker pass (as tools/run-seamless-fit)
+        d=$C/$NAME/phones20/$half/decode$k; mkdir -p $d
+        test -f $d/visual/metrics.json || rm -rf $d/visual $d/ranked
+        test -f $d/visual/metrics.json || timeout --signal=TERM --kill-after=60s 10800 tools/with-vpa-gpu $QPY \
+          -m CompetitiveWordDecoder.evaluate_llama_visual --hypotheses $P/chunk$k.jsonl \
+          --adapter $ADAPTER --output $d/visual > $d/visual.log 2>&1
+        test -f $d/ranked/metrics.json || rm -rf $d/ranked
+        test -f $d/ranked/metrics.json || timeout --signal=TERM --kill-after=60s 7200 tools/with-vpa-gpu $QPY \
+          -m CompetitiveWordDecoder.evaluate_probability_ranker --hypotheses $P/chunk$k.jsonl \
+          --decoder-report $d/visual/metrics.json --adapter $ADAPTER --output $d/ranked > $d/ranked.log 2>&1
+      done
+      lm $C/$NAME/lm-$half.jsonl $C/$NAME/phones20/$half/decode{0,1,2,3}/ranked/scores.jsonl
+      echo "$NAME $half: $(wc -l < $C/$NAME/phones20/$half/decode3/ranked/scores.jsonl) ranked rows"
+    done
+  done
+  for half in select report; do ln -sf $(realpath $OLD/lm-$half.jsonl) $C/headC/lm-autoavsr-raw-$half.jsonl; done  # SKIP's files the reranker would not read otherwise
+  mlm combined-$T checkpoints/mlm-@-direct-$T.jsonl checkpoints/mlm-@-$T.jsonl.new -- $C/*/lm-{select,report}.jsonl
+  ;;
+rerank)
+  C=checkpoints/combined-$T NAMES="headC attention1 attention2 new-headC new-attention1 new-attention2"
+  $PY - checkpoints/autoavsr-word-nbest60-$T/nbest.jsonl checkpoints/autoavsr-word-nbest-20261216/nbest.jsonl $C/agreement.jsonl <<'PY'
+import json, sys
+# agreement file: the picked test crops' 5 best (of the 60-best export) in place of the raw crops'; Seamless rows as before
+picked = {(r := json.loads(line))["clip_id"]: dict(r, nbest=r["nbest"][:5]) for line in open(sys.argv[1])}
+with open(sys.argv[3], "w") as out:
+    for r in map(json.loads, open(sys.argv[2])):
+        out.write(json.dumps(picked.pop(r["clip_id"], r)) + "\n")
+assert not picked, "every picked test clip must replace a row"
+PY
+  reranker --features checkpoints/autoavsr-features-$T/test --drop-capped --agreement $C/agreement.jsonl \
+    --mlm checkpoints/mlm-roberta-large-combined-$T.jsonl checkpoints/mlm-bert-large-wwm-combined-$T.jsonl \
+    --extra-source $(for n in $NAMES; do echo p-$n=$C/$n; done) autoavsr=checkpoints/autoavsr-word-source-$T-pipeline9b \
+    direct=checkpoints/autoavsr-word-direct-$TAG-rawfit-$DATE --only $(for n in $NAMES; do echo p-$n; done) autoavsr direct \
+    --config "$CONFIG" --dump 10 --baseline checkpoints/seamless-reranker-direct-$TAG-rawfit-$DATE/test-selected.jsonl \
+    --output $C/reranker > $C/reranker.stdout 2>&1
+  ;;
+chooser)
+  C=checkpoints/combined-$T
+  mkdir -p $C/evidence/av $C/evidence/headC  # top phone paths: picked test crops, raw Seamless clips
+  for half in select report; do
+    ln -sfn $(realpath checkpoints/autoavsr-word-nbest60-$T/$half) $C/evidence/av/$half
+    ln -sfn $(realpath checkpoints/posterior-headC-pretrainall-$T/phones20/$half) $C/evidence/headC/$half
+  done
+  for n in $SEAMLESS; do
+    ln -sfn $(realpath checkpoints/autoavsr-word-nbest60-20261216/$n) $C/evidence/av/$n
+    ln -sfn $(realpath $LIKE/$n) $C/evidence/headC/$n
+  done
+  chooser $C/chooser --lists $C/reranker/lists.jsonl --evidence $C/evidence/av $C/evidence/headC
+  ;;
+*) echo "unknown stage $STAGE"; exit 2;;
+esac
+echo "$STAGE done"
