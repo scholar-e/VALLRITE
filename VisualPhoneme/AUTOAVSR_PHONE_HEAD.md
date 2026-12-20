@@ -1168,6 +1168,25 @@ Test: against direct -0.38 (CI -0.84 to +0.08; 97 better / 78 worse), against se
 interval that includes zero: the measure says no gain from adding the 9B phone decodes to the direct candidates;
 the test point estimate leans the other way, as it did for seven sources against the lean system.
 
+**2 (b). All eight sources pooled, repaired test crops: no gain over the direct candidates alone**
+(`checkpoints/combined-stab8geo-20261218`; the six own sources rerun on the picked crops through the 9B, 20 paths
+each; the same reranker as (a), fitted on the raw Seamless clips; `tools/run-combined sources`, then `rerank`):
+
+| | LRS3 test | pool oracle | top-10 oracle |
+|---|---|---|---|
+| direct alone, reranker fitted on raw Seamless | 23.44% | 14.09% | |
+| direct alone, reranker fitted on picked Seamless | 23.33% | 14.09% | 15.17% |
+| all eight pooled, raw crops (a) | 23.88% | 12.31% | |
+| all eight pooled, repaired crops | 23.45% | 12.47% | 15.44% |
+
+Declared read, against direct on the same crops: +0.01 (CI -0.34 to +0.38; 63 better / 56 worse). Diagnostics:
+against direct fitted on picked Seamless +0.12 (CI -0.28 to +0.55; 76 / 74); against the pool on raw crops -0.43 (CI
+-1.39 to +0.55; 218 / 190). The 60 extra candidates per clip lower the pool oracle from 14.09% to 12.47%, but the
+ten the reranker ranks first are no better than the direct system's ten (15.44% against 15.17%): the added correct
+sentences stay out of reach. The 0.4 that pooling showed on raw crops in (a) is gone once the crops are repaired,
+which agrees with the Seamless CV: the 9B phone decodes add nothing to Auto-AVSR's own hypotheses once those are
+candidates.
+
 **3. The stack on WildVSR: no gain over the plain direct system** (2,854 clips; `tools/run-combined wildvsr*`):
 
 | | WER | against |
