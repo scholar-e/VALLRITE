@@ -1167,3 +1167,19 @@ Test: against direct -0.38 (CI -0.84 to +0.08; 97 better / 78 worse), against se
 -0.16; 71 / 48). On Seamless the pool is 0.3 worse than the direct candidates alone, on LRS3 test 0.4 better with an
 interval that includes zero: the measure says no gain from adding the 9B phone decodes to the direct candidates;
 the test point estimate leans the other way, as it did for seven sources against the lean system.
+
+**3. The stack on WildVSR: no gain over the plain direct system** (2,854 clips; `tools/run-combined wildvsr*`):
+
+| | WER | against |
+|---|---|---|
+| Auto-AVSR 1-best, authors' crops / repaired crops | 38.40% / 38.52% | +0.11 (CI -0.30 to +0.52; 803 better / 820 worse) |
+| direct system, authors' crops | 36.58% | |
+| direct system, repaired crops (reranker fitted on picked Seamless) | 36.92% | direct on authors' crops: +0.34 (CI -0.08 to +0.74; 764 / 813) |
+| + chooser (weight 10; holdout figures identical to the LRS3 run) | 36.76% | the row above: -0.16 (CI -0.37 to +0.07; 516 / 476) |
+| | | direct on authors' crops: +0.18 (CI -0.24 to +0.61; 870 / 896) |
+
+Picks by zoom 26.6 / 23.5 / 21.9 / 12.4 / 15.6%, unchanged crop 2.8%; pool oracle 30.22% (29.62% on the authors'
+crops). The chooser alone is worse than the reranker (37.18%, +0.27, CI +0.02 to +0.53). On crops made the standard
+way the repair does nothing, as on Seamless, and the chooser's share is 0.2 with an interval that includes zero.
+What carries to WildVSR is the rescoring of Auto-AVSR's hypotheses (38.45 -> 36.58%); the two additions that brought
+LRS3 test from 24.25% to 22.96% are an LRS3-crop repair and a small chooser effect.
