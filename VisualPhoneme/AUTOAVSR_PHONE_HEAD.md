@@ -1153,3 +1153,17 @@ edge effect, and 24% of clips take one of the two new zooms. The direct system o
 23.44% on the 25-variant picks: +0.16 (CI -0.32 to +0.62; 40 better / 56 worse), pool oracle 14.19% against 14.09%.
 By the declared rule the runs below stay on the 25-variant crops. `tools/run-combined zoom`,
 `checkpoints/seamless-reranker-direct-stab8geo35-rawfit-20261220`.
+
+**2 (a). All eight sources pooled, raw crops** (`checkpoints/combined-raw-20261220`; 79.4 candidates and 48 features
+per clip, capped generations dropped):
+
+| | Seamless CV | LRS3 test | pool oracle |
+|---|---|---|---|
+| direct alone | 38.85% | 24.25% | 13.92% |
+| seven sources through the 9B | 39.73% | 24.38% | 12.70% |
+| all eight pooled (hidden=16 l2=1e-4) | 39.16% | 23.88% | 12.31% |
+
+Test: against direct -0.38 (CI -0.84 to +0.08; 97 better / 78 worse), against seven sources -0.51 (CI -0.85 to
+-0.16; 71 / 48). On Seamless the pool is 0.3 worse than the direct candidates alone, on LRS3 test 0.4 better with an
+interval that includes zero: the measure says no gain from adding the 9B phone decodes to the direct candidates;
+the test point estimate leans the other way, as it did for seven sources against the lean system.
