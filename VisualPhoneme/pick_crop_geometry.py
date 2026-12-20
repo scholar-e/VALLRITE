@@ -22,7 +22,8 @@ from VisualPhoneme.stabilise_crops import stabilise
 from VisualPhoneme.thermal import ThermalGuard
 
 LOGGER = logging.getLogger(__name__)
-GRID = [(z, dx, dy) for z in (0.86, 0.93, 1.0, 1.08, 1.16) for dx, dy in ((0, 0), (-4, 0), (4, 0), (0, -4), (0, 4))]
+ZOOMS = (0.86, 0.93, 1.0, 1.08, 1.16)
+GRID = [(z, dx, dy) for z in ZOOMS for dx, dy in ((0, 0), (-4, 0), (4, 0), (0, -4), (0, 4))]
 
 
 def warp(frames: np.ndarray, zoom: float, dx: float, dy: float) -> np.ndarray:
@@ -64,10 +65,12 @@ def main() -> None:
     parser.add_argument("--manifest", type=Path, required=True, help="rows with a 'video' .npy path under --data-root")
     parser.add_argument("--data-root", type=Path, default=Path("datasets/lrs3"))
     parser.add_argument("--window", type=int, default=8, help="stabiliser window; 0: the crops are stabilised already")
+    parser.add_argument("--zooms", type=float, nargs="+", default=list(ZOOMS), help="zoom factors of the variants (below 1 shrinks the mouth; each with five shifts)")
     parser.add_argument("--output", required=True, help="directory name under --data-root for the picked crops")
     parser.add_argument("--output-manifest", type=Path, required=True)
     args = parser.parse_args()
     self_check()
+    GRID[:] = [(z, dx, dy) for z in args.zooms for _, dx, dy in GRID[:5]]
     cv2.setNumThreads(2)
     torch.set_num_threads(2)
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(filename)s:%(lineno)d %(message)s", force=True)

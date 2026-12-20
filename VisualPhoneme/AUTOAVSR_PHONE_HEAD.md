@@ -1119,3 +1119,28 @@ than the audit reported; (4) in the direct system the 9B LM and the masked LMs a
 set costs 0.6 on Seamless, a set without the 9B costs 0.2.
 Not checked: the lexicon decoder itself and the seen/unseen PER doubling were not rerun (figures recomputed from
 saved outputs only); a zoom range below 0.86; the stacked system on WildVSR (no repair or chooser run there).
+
+### Wider zoom range, all options pooled, the stack on WildVSR: declared before running, 2026-12-20
+
+1. **Zoom below 0.86.** The picks lean to the smallest zoom (33% of LRS3 test, 25% of Seamless; label-free counts).
+   The grid gets two more steps down, 0.74 and 0.80 (35 variants, `pick_crop_geometry.py --zooms`); nothing else
+   changes. One test read: the direct system on the 35-variant picks (reranker fitted on raw Seamless, hidden=64
+   l2=1e-4) against the same on the 25-variant picks (23.44%). Rule: the runs below use the 35-variant crops only if
+   the 95% interval of this paired difference excludes zero in their favour, otherwise the existing 25-variant
+   crops. This is one choice made on the test set, taken only on a clear difference.
+2. **All options pooled.** One candidate pool from all eight sources: the six own phone sources through the 9B,
+   Auto-AVSR's phones through the 9B, Auto-AVSR's word hypotheses (direct). All scorers: 9B ranker pass, 9B LM,
+   both masked LMs, head C's phone evidence, agreement with Auto-AVSR's 5-best, path scores; capped generations
+   dropped. (a) Raw crops, existing outputs: 5-fold Seamless CV against the direct system's 38.85% measures whether
+   pooling helps; test read against direct (24.25%) and seven sources (24.38%). (b) Repaired test crops: the six own
+   sources rerun on the picked test crops through the 9B (the other two exist), reranker fitted on the raw Seamless
+   clips with the configuration (a)'s CV chose, test read against the direct system on the same crops (23.44%).
+   (c) The listwise chooser retrained on (b)'s top-10 lists (same recipe and 400 holdout clips), against (b) and
+   against the current best stack (22.96%). (b) and (c) run whatever (a) shows; (a)'s CV says whether to expect a gain.
+3. **Stack on WildVSR.** The 22.96% stack as it stands, nothing refitted: crop repair, direct candidates, reranker
+   fitted on the picked Seamless clips (hidden=16 l2=1e-4), the chooser trained 2026-12-18 (weight from the same 400
+   holdout clips). All 2,854 clips, against the direct system on the authors' crops (36.58%); the chooser's share
+   against the reranker on the same repaired crops.
+
+Not in the pool: the lexicon decoder and the wide-beam recogniser (each replaces a part at equal accuracy and has no
+outputs on the full fitting sets).
