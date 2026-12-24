@@ -1288,3 +1288,15 @@ Changes to the declaration above, made before any LRS3 or WildVSR read of either
 passing system and the chooser step are unchanged. USR 2.0 Huge would have to beat 34.49% on these clips. Caveats: the
 weight was picked on 800 clips that are also in the Seamless CV; the authors removed LRS3 test IDs from AVSpeech, but
 nothing is said about WildVSR's videos in their AVSpeech and AVYT data, so a WildVSR gain is weaker evidence.
+
+### Result (a), Auto-AVSR's voting views alone: gate passed, 22.05% LRS3, 35.72% WildVSR, 2026-12-24
+
+| | Direct system before | 7 voting views | difference (95% CI) |
+|---|---|---|---|
+| Seamless, 5-fold CV (gate) | 38.85% | **37.17%** | |
+| LRS3 test, 1,321 clips | 23.33% (picked crops) | **22.05%** | -1.28 (-1.98 to -0.61) |
+| WildVSR, 2,854 clips | 36.58% | **35.72%** | -0.86 (-1.22 to -0.49) |
+
+CV chose hidden 16, l2 1e-4. Oracle of the 20 candidates: 11.88% LRS3, 28.28% WildVSR. The LRS3 result starts from raw
+crops (24.25% before on raw crops) and needs no per-clip crop picking. Without any chooser it is below the 22.96% stack
+(not compared clip by clip). One declared read of each test set; `tools/run-multiview score solo`, `rerank solo`.
