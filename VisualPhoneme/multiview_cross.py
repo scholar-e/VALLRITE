@@ -15,10 +15,8 @@ import cv2
 import numpy as np
 import torch
 
-from VisualPhoneme.autoavsr_decoding import load_autoavsr_joint
 from VisualPhoneme.autoavsr_encoder import autoavsr_video_transform, load_units
-from VisualPhoneme.multiview_nbest import attention_scores, ctc_scores, make_views
-from VisualPhoneme.raven_encoder import load_raven_joint
+from VisualPhoneme.multiview_nbest import attention_scores, ctc_scores, load_joint, make_views
 from VisualPhoneme.thermal import ThermalGuard
 
 LOGGER = logging.getLogger(__name__)
@@ -52,6 +50,7 @@ def main() -> None:
     parser.add_argument("--checkpoint", type=Path, required=True)
     parser.add_argument("--units", type=Path, required=True)
     parser.add_argument("--raven", action="store_true")
+    parser.add_argument("--flare", action="store_true")
     parser.add_argument("--manifest", type=Path, required=True)
     parser.add_argument("--data-root", type=Path, required=True)
     parser.add_argument("--own", type=Path, required=True, help="the scoring model's multiview_nbest output directory")
@@ -66,7 +65,7 @@ def main() -> None:
     cv2.setNumThreads(2)
     torch.set_num_threads(2)
     spell = speller(load_units(args.units))
-    model, decoder = (m.cuda().eval() for m in (load_raven_joint if args.raven else load_autoavsr_joint)(args.checkpoint))
+    model, decoder = load_joint(args)
     video = {(r := json.loads(line))["clip_id"]: r["video"] for line in args.manifest.open()}
     own = {(r := json.loads(line))["clip_id"]: r for line in (args.own / "views.jsonl").open()}
     target = args.own / args.name
@@ -105,6 +104,8 @@ def main() -> None:
                 attention = torch.stack([torch.cat([attention_scores(decoder, pool[i:i + 128], memory)
                                                     for i in range(0, len(pool), 128)]) for memory in encoded]).mean(0)
                 ctc = torch.stack([ctc_scores(model.ctc_lo(memory).log_softmax(-1), pool) for memory in encoded]).mean(0)
+                if args.flare:
+                    ctc = torch.zeros_like(attention)
                 scores = {text: [round(a, 3), round(c, 3)]
                           for text, a, c in zip(spelled, attention.tolist(), ctc.tolist())}
             out.write(json.dumps({"clip_id": clip, "texts": scores}) + "\n")

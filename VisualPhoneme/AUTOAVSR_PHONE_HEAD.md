@@ -1262,3 +1262,29 @@ The weight is read on the same clips; the reranker will fit its own.
 - Then the listwise chooser retrained on the better of the two by Seamless CV, against the 22.96% stack.
 - If the larger model of the second family (USR 2.0 Huge, published 17.6%; its download is over quota today) arrives,
   it replaces BRAVEn only if it is better on the same 800 Seamless pilot clips.
+
+### FLARE replaces BRAVEn as the second model: Seamless pilot and declaration, 2026-12-24
+
+FLARE Large (arXiv 2610.19559, code and weights MIT; published 15.9% LRS3 with face and lip video, 36.9% WildVSR lip-only)
+ported in `VisualPhoneme/flare_encoder.py`: lip stream only, face features zero, attention decoder only (no CTC head).
+Checks: strict weight load, beam score equals recomputed score, 23.8% on 12 LRS3 validation clips (seen in its training;
+a wiring check). Not compared with the authors' code. Its views are raw, stabilised, mirrored (no confidence to pick more).
+
+Same 800 Seamless clips as the BRAVEn pilot (5,843 words, no LM):
+
+| | 1-best | oracle@20 | pool oracle | against Auto-AVSR's 7 views (95% CI) |
+|---|---|---|---|---|
+| Auto-AVSR, 7 views | 38.92% | 22.93% | 17.68% | |
+| FLARE raw / stabilised / 3 views | 41.13 / 39.24 / 39.04% | 23.21% (3 views) | 20.62% | |
+| + BRAVEn, weight 0.2 (its best) | 37.41% | 21.84% | 14.53% | -1.54 (-2.46 to -0.68) |
+| + FLARE, weight 0.2 | 35.55% | 20.52% | 13.86% | -3.37 (-4.31 to -2.43) |
+| + FLARE, weight 0.5 | **34.49%** | 19.36% | 13.86% | -4.43 (-5.75 to -3.17) |
+
+Weights 0.3 to 0.6 give 34.90 to 34.37%. Dividing FLARE's score by length makes it worse (39.04 -> 41.21%). FLARE and
+BRAVEn were not compared clip by clip (BRAVEn's cross scores were not kept).
+
+Changes to the declaration above, made before any LRS3 or WildVSR read of either mix: (b) is Auto-AVSR + FLARE at weight
+0.5 (fixed here) instead of + BRAVEn at 0.2, and BRAVEn is not decoded on the other sets. Gate, baselines, one read per
+passing system and the chooser step are unchanged. USR 2.0 Huge would have to beat 34.49% on these clips. Caveats: the
+weight was picked on 800 clips that are also in the Seamless CV; the authors removed LRS3 test IDs from AVSpeech, but
+nothing is said about WildVSR's videos in their AVSpeech and AVYT data, so a WildVSR gain is weaker evidence.

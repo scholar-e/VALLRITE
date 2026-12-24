@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 # Voting crop views of two lip-reading models for every set (VisualPhoneme/AUTOAVSR_PHONE_HEAD.md, 2026-12-24).
-#   views MODEL SET...   decode the views (MODEL: autoavsr, 7 views; braven, 4; usr2, 4). Resumable per clip.
+#   views MODEL SET...   decode the views (MODEL: autoavsr, 7 views; braven, 4; usr2, 4; flare, 3). Resumable per clip.
 #   cross SET...         Auto-AVSR and SECOND (default braven) score each other's sentences
-#   score NAME           candidates (NAME: solo = Auto-AVSR alone; braven, usr2 = with that model) and their LM scores
+#   score NAME           candidates (NAME: solo = Auto-AVSR alone; braven, usr2, flare = with that model) and their LM scores
 #   rerank NAME          CPU: reranker with 5-fold Seamless CV, read on LRS3 test; the same configuration on WildVSR
 # SETs: batch0000 batch0001 (Seamless), lrs3, wildvsr. Run all but rerank behind the GPU lock.
 set -euo pipefail
@@ -24,6 +24,7 @@ model() {
     autoavsr) echo "--checkpoint $P/autoavsr/LRS3_V_WER19.1/model.pth --units $P/autoavsr/tokens/unigram5000_units.txt";;
     braven) echo "--raven --checkpoint $P/braven-large-st-high/model.pth --units $P/braven-large-st-high/unigram1000_units.txt";;
     usr2) echo "--raven --checkpoint $P/usr2-huge-high/model.pth --units $P/usr2-huge-high/unigram1000_units.txt";;
+    flare) echo "--flare --checkpoint $P/flare-large/model.pth --units $P/flare-large/units.txt";;
     *) echo "unknown model $1" >&2; exit 2;;
   esac
 }
@@ -33,8 +34,9 @@ STAGE=$1; shift
 case $STAGE in
 views)
   M=$1; shift
+  case $M in autoavsr) TOP=4;; flare) TOP=0;; *) TOP=1;; esac
   for s in "$@"; do
-    attempts $GPU -m VisualPhoneme.multiview_nbest $(model $M) $(where $s) --top $([ $M = autoavsr ] && echo 4 || echo 1) --output $(out $M $s)
+    attempts $GPU -m VisualPhoneme.multiview_nbest $(model $M) $(where $s) --top $TOP --output $(out $M $s)
   done;;
 cross)
   B=${SECOND:-braven}
@@ -49,7 +51,7 @@ score)
     FIRST+=" $(out autoavsr $s)"; [ $N = solo ] || OTHERS+=" $(out $N $s)"
   done
   mkdir -p $D $D-wildvsr
-  $PY -m CompetitiveWordDecoder.multiview_merge --first $FIRST ${OTHERS:+--second $OTHERS --first-cross cross-$N.jsonl} --output $D/nbest.jsonl
+  $PY -m CompetitiveWordDecoder.multiview_merge --first $FIRST ${OTHERS:+--second $OTHERS --first-cross cross-$N.jsonl} --weight $([ $N = flare ] && echo 0.5 || echo 0.2) --output $D/nbest.jsonl
   : > $D/empty.jsonl
   $PY -m CompetitiveWordDecoder.direct_source --nbest $D/nbest.jsonl --output $D \
     --clips $(for n in select report seamless seamless-b0r seamless-b1a seamless-b1b; do echo $n=$LIKE/$n/phone-hypotheses.jsonl; done)

@@ -150,10 +150,12 @@ def joint_beam_search(log_ctc: torch.Tensor, memory: torch.Tensor, decoder: Auto
         attention[:, eos] = -math.inf
         candidates = attention.topk(pre_beam, dim=1).indices                       # [H,K]
         extended, prefix = _ctc_extend(log_ctc, states, last, candidates)
+        if not ctc_weight:                   # 0 * -inf is nan
+            prefix = torch.zeros_like(prefix)
         token_scores = (scores[:, None]
                         + (1 - ctc_weight) * attention.gather(1, candidates)
                         + ctc_weight * (prefix - ctc_prefix[:, None]))
-        final_ctc = torch.logaddexp(states[:, -1, 0], states[:, -1, 1])
+        final_ctc = torch.logaddexp(states[:, -1, 0], states[:, -1, 1]) if ctc_weight else ctc_prefix
         eos_scores = scores + (1 - ctc_weight) * eos_attention + ctc_weight * (final_ctc - ctc_prefix)
         # ESPnet only considers <eos> when it is inside the attention pre-beam.
         eos_rank = (attention > eos_attention[:, None]).sum(1)
