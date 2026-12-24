@@ -1300,3 +1300,32 @@ nothing is said about WildVSR's videos in their AVSpeech and AVYT data, so a Wil
 CV chose hidden 16, l2 1e-4. Oracle of the 20 candidates: 11.88% LRS3, 28.28% WildVSR. The LRS3 result starts from raw
 crops (24.25% before on raw crops) and needs no per-clip crop picking. Without any chooser it is below the 22.96% stack
 (not compared clip by clip). One declared read of each test set; `tools/run-multiview score solo`, `rerank solo`.
+
+### Result (b), Auto-AVSR + FLARE: gate passed, 17.90% LRS3, 32.42% WildVSR, 2026-12-24
+
+| | Direct system before | (a) Auto-AVSR 7 views | (b) + FLARE 0.5 | (b) against before (95% CI) | (b) against (a) |
+|---|---|---|---|---|---|
+| Seamless, 5-fold CV (gate) | 38.85% | 37.17% | **32.43%** | | |
+| LRS3 test | 23.33% | 22.05% | **17.90%** | -5.43 (-6.50 to -4.41) | -4.16 (-5.06 to -3.26) |
+| WildVSR | 36.58% | 35.72% | **32.42%** | -4.15 (-4.70 to -3.59) | -3.30 (-3.82 to -2.75) |
+
+CV chose hidden 64, l2 1e-4. Oracle of the 20 candidates: 8.59% LRS3, 23.61% WildVSR.
+
+Where it comes from (diagnostic on the test sets, from the saved files; nothing chosen from it):
+
+| 1-best | LRS3 | WildVSR |
+|---|---|---|
+| Auto-AVSR, 7 views, no LM | 24.28% | 37.52% |
+| FLARE, 3 views, no LM | 22.24% | 37.30% |
+| mixed 0.5, no LM | 19.63% | 33.57% |
+| mixed, LMs and reranker (b) | 17.90% | 32.42% |
+
+- (b) beats FLARE alone by 4.35 points (3.40 to 5.34) on LRS3 and 4.87 (4.23 to 5.54) on WildVSR.
+- FLARE alone is 6 points worse than its published 15.9% on LRS3: these are the third-party crops that cost Auto-AVSR
+  the same, and no face stream. On WildVSR it is near its published lip-only 36.9%. No sign that it has seen LRS3 test.
+- The gain is of the same size on Seamless (4.7), LRS3 (4.2) and WildVSR (3.3). WildVSR overlap with FLARE's
+  AVSpeech/AVYT training data is still unknown.
+
+Next, as declared: the 9B listwise chooser retrained on (b)'s Seamless lists (better CV than (a)), `tools/run-multiview
+chooser flare`. Read once on LRS3 test, against (b)'s 17.90% and the 22.96% stack, and once on WildVSR against 32.42%.
+The reported number is the combined one (weight fitted on the 400 held-out Seamless clips), whatever the outcome.

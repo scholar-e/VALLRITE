@@ -4,6 +4,7 @@
 #   cross SET...         Auto-AVSR and SECOND (default braven) score each other's sentences
 #   score NAME           candidates (NAME: solo = Auto-AVSR alone; braven, usr2, flare = with that model) and their LM scores
 #   rerank NAME          CPU: reranker with 5-fold Seamless CV, read on LRS3 test; the same configuration on WildVSR
+#   chooser NAME         9B listwise chooser trained on NAME's Seamless lists, read on LRS3 test and WildVSR (GPU, 2 h)
 # SETs: batch0000 batch0001 (Seamless), lrs3, wildvsr. Run all but rerank behind the GPU lock.
 set -euo pipefail
 cd /home/elinzi/Coding/VALLRITE
@@ -85,6 +86,18 @@ rerank)
   rr --features checkpoints/autoavsr-features-wildvsr-stab8geo-20261220/wildvsr --test-hypotheses $D-wildvsr/hypotheses \
     --extra-source autoavsr=$OLD direct=$D-wildvsr --config "$CONFIG" --dump 10 \
     --baseline checkpoints/seamless-reranker-direct-wildvsr-20261218/test-selected.jsonl --output $D-wildvsr/reranker > $D-wildvsr/reranker.stdout 2>&1;;
+chooser)
+  D=checkpoints/multiview-direct-$1-20261224 H=checkpoints/posterior-headC-pretrainall
+  choose() {  # OUTPUT ARGS...
+    local o=$1; shift
+    test -f $o/metrics.json || attempts tools/with-vpa-gpu $QPY -m CompetitiveWordDecoder.train_listwise_chooser \
+      --shuffle --permutations 4 --max-minutes 300 "$@" --output $o
+  }
+  choose $D/chooser --lists $D/reranker/lists.jsonl --evidence $D/hypotheses $H-stab8geo-20261218/phones20
+  mkdir -p $D-wildvsr/chooser
+  ln -sfn $(realpath $D/chooser/adapter) $D-wildvsr/chooser/adapter  # evaluation only
+  choose $D-wildvsr/chooser --lists $D-wildvsr/reranker/lists.jsonl --evidence $D/hypotheses $D-wildvsr/hypotheses \
+    $H-stab8geo-20261218/phones20 $H-wildvsr-stab8geo-20261220/phones20;;
 *) echo "unknown stage $STAGE"; exit 2;;
 esac
 echo "$STAGE done"
