@@ -1220,3 +1220,31 @@ crops). The chooser alone is worse than the reranker (37.18%, +0.27, CI +0.02 to
 way the repair does nothing, as on Seamless, and the chooser's share is 0.2 with an interval that includes zero.
 What carries to WildVSR is the rescoring of Auto-AVSR's hypotheses (38.45 -> 36.58%); the two additions that brought
 LRS3 test from 24.25% to 22.96% are an LRS3-crop repair and a small chooser effect.
+
+### Crop views that vote, and a second lip-reading model: pilot on Seamless, 2026-12-24
+
+Two upstream changes, piloted on the first 800 clips of seamless batch0001 (5,843 words; no LRS3 or WildVSR clip read).
+
+**Views vote** (`VisualPhoneme/multiview_nbest.py`). Every clip is decoded as it is, stabilised, mirrored, and in its
+most confident zoom/shift/mirror variants; each hypothesis of the pool is then scored under every view (0.9 attention +
+0.1 CTC, the beam's own score) and the scores are averaged.
+
+| Auto-AVSR, joint beam, no LM | 1-best | best of top 20 | best of pool | vs raw crop (95% CI) |
+|---|---|---|---|---|
+| raw crop | 41.78% | 25.40% | 25.40% | |
+| stabilised | 39.86% | 24.01% | 24.01% | -1.92 (-3.13 to -0.68) |
+| most confident variant (the 2026-12-18 repair) | 40.92% | 25.33% | 25.33% | -0.86 (-2.26 to +0.65) |
+| 7 views vote | 38.92% | 22.93% | 17.68% | -2.86 (-4.02 to -1.64) |
+| 11 views vote | 38.95% | 23.21% | 16.91% | -2.82 (-3.99 to -1.64) |
+
+**A second model** (`VisualPhoneme/raven_encoder.py`): BRAVEn Large with self-training (MIT code, public weights,
+published 20.9% on LRS3 test), trained independently of Auto-AVSR. Our port loads its weights strictly; it was not
+compared with the authors' code. Alone it is weaker here: 45.58% raw, 43.57% with 11 views. Each model then scores the
+other's sentences (`VisualPhoneme/multiview_cross.py`); 1-best by the weighted mean of the two scores:
+
+| weight of BRAVEn | 0 | 0.2 | 0.3 | 0.4 | 0.5 |
+|---|---|---|---|---|---|
+| 1-best, pooled hypotheses | 38.94% | 37.41% | 37.74% | 37.91% | 38.35% |
+
+At 0.2: -1.54 against Auto-AVSR's voting views (CI -2.46 to -0.68), best of top 20 21.84%, of the pool 14.53%.
+The weight is read on the same clips; the reranker will fit its own.
