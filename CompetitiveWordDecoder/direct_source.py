@@ -4,7 +4,8 @@ Writes the layout seamless_reranker.py reads (OUTPUT/phones20/NAME/decodeK/ranke
 clip in four files of five) plus OUTPUT/hypotheses/NAME/phone-hypotheses.jsonl (clip list, references, and the 20 phone strings in the form
 train_listwise_chooser.py --evidence reads). The 20
 are the best word hypothesis behind each distinct dictionary phone string, as tools/run-autoavsr-source picks them;
-the path score is Auto-AVSR's beam score and the decoder score is 0 (no 9B).
+the path score is Auto-AVSR's beam score and the decoder score is 0 (no 9B), unless the N-best rows bring
+their own "path" and "decoder" scores (multiview_merge.py).
 """
 import argparse
 import json
@@ -38,8 +39,8 @@ def main() -> None:
                 for i, h in enumerate(paths):
                     handles[i // 5].write(json.dumps({
                         "clip_id": row["clip_id"], "phone_rank": i % 5 + 1, "text": h["text"],
-                        "hit_generation_cap": False, "phone_path_log_score": h["score"],
-                        "decoder_log_probability": 0.0}) + "\n")
+                        "hit_generation_cap": False, "phone_path_log_score": h.get("path", h["score"]),
+                        "decoder_log_probability": h.get("decoder", 0.0)}) + "\n")
                 listing.write(json.dumps({
                     "clip_id": row["clip_id"],
                     "reference_words": row.get("reference_words") or row["transcript"].split(),

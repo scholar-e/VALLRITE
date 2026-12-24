@@ -2,10 +2,15 @@
 # Voting crop views of two lip-reading models for every set (VisualPhoneme/AUTOAVSR_PHONE_HEAD.md, 2026-12-24).
 #   views MODEL SET...   decode the views (MODEL: autoavsr, 7 views; braven, 4; usr2, 4). Resumable per clip.
 #   cross SET...         Auto-AVSR and SECOND (default braven) score each other's sentences
-# SETs: batch0000 batch0001 (Seamless), lrs3, wildvsr. Run behind the GPU lock.
+#   score NAME           candidates (NAME: solo = Auto-AVSR alone; braven, usr2 = with that model) and their LM scores
+#   rerank NAME          CPU: reranker with 5-fold Seamless CV, read on LRS3 test; the same configuration on WildVSR
+# SETs: batch0000 batch0001 (Seamless), lrs3, wildvsr. Run all but rerank behind the GPU lock.
 set -euo pipefail
 cd /home/elinzi/Coding/VALLRITE
 GPU="tools/with-vpa-gpu .venv-vpa-gpu/bin/python" P=checkpoints/pretrained
+PY=.venv-vpa-gpu/bin/python QPY=.venv-qwen/bin/python
+OLD=checkpoints/autoavsr-word-source-20261216-pipeline9b DIRECT=checkpoints/autoavsr-word-direct-20261218
+LIKE=checkpoints/posterior-headC-pretrainall-20261207/phones20  # clip lists and references of each set
 where() {  # SET -> manifest and data root
   case $1 in
     batch*) echo "--manifest datasets/seamless-interaction/prepared/$1/manifest.jsonl --data-root datasets/seamless-interaction/prepared/$1";;
@@ -37,6 +42,47 @@ cross)
     attempts $GPU -m VisualPhoneme.multiview_cross $(model $B) $(where $s) --own $(out $B $s) --texts $(out autoavsr $s)/views.jsonl
     attempts $GPU -m VisualPhoneme.multiview_cross $(model autoavsr) $(where $s) --own $(out autoavsr $s) --texts $(out $B $s)/views.jsonl --name cross-$B.jsonl
   done;;
+score)
+  N=$1 D=checkpoints/multiview-direct-$1-20261224
+  FIRST= OTHERS=
+  for s in batch0000 batch0001 lrs3 wildvsr; do
+    FIRST+=" $(out autoavsr $s)"; [ $N = solo ] || OTHERS+=" $(out $N $s)"
+  done
+  mkdir -p $D $D-wildvsr
+  $PY -m CompetitiveWordDecoder.multiview_merge --first $FIRST ${OTHERS:+--second $OTHERS --first-cross cross-$N.jsonl} --output $D/nbest.jsonl
+  : > $D/empty.jsonl
+  $PY -m CompetitiveWordDecoder.direct_source --nbest $D/nbest.jsonl --output $D \
+    --clips $(for n in select report seamless seamless-b0r seamless-b1a seamless-b1b; do echo $n=$LIKE/$n/phone-hypotheses.jsonl; done)
+  $PY -m CompetitiveWordDecoder.direct_source --nbest $D/nbest.jsonl --output $D-wildvsr \
+    --clips select=datasets/wildvsr/manifest.jsonl report=$D/empty.jsonl
+  for n in seamless seamless-b0r seamless-b1a seamless-b1b; do ln -sfn $(realpath $D/phones20/$n) $D-wildvsr/phones20/$n; done
+  SKIP="$($PY -c 'from CompetitiveWordDecoder import seamless_reranker as s; print(" ".join(s.LM_FILES))') $(ls $OLD/lm-*.jsonl) $DIRECT/lm-direct.jsonl"
+  ln -sf $(realpath $DIRECT/lm-direct.jsonl) $D/lm-direct.jsonl
+  if [ ! -f $D/lm-new.jsonl ]; then
+    timeout --signal=TERM --kill-after=30s 14400 tools/with-vpa-gpu $QPY -m CompetitiveWordDecoder.lm_sentence_scores \
+      --scores $D/phones20/*/decode*/ranked/scores.jsonl $D-wildvsr/phones20/select/decode*/ranked/scores.jsonl \
+      --skip $SKIP --batch-size 8 --output $D/lm-new.tmp > $D/lm-new.log 2>&1
+    mv $D/lm-new.tmp $D/lm-new.jsonl
+  fi
+  for f in $D/lm-*.jsonl; do ln -sf $(realpath $f) $D-wildvsr/$(basename $f); done
+  for m in roberta-large=FacebookAI/roberta-large bert-large-wwm=google-bert/bert-large-uncased-whole-word-masking; do
+    O=$D/mlm-${m%%=*}.jsonl
+    test -f $O && continue
+    timeout 7200 tools/with-vpa-gpu $QPY -m CompetitiveWordDecoder.mlm_sentence_scores --sentences $D/lm-new.jsonl \
+      --model ${m#*=} --output $O.new > ${O%.jsonl}.log 2>&1
+    cat checkpoints/mlm-${m%%=*}-direct-20261218.jsonl $O.new > $O.tmp
+    mv $O.tmp $O
+  done;;
+rerank)
+  D=checkpoints/multiview-direct-$1-20261224 F=checkpoints/autoavsr-features-stab8geo-20261218
+  rr() { OMP_NUM_THREADS=2 MKL_NUM_THREADS=2 nice -n 19 $PY -m CompetitiveWordDecoder.seamless_reranker --only direct \
+           --seamless-features $F/batch0000 $F/batch0001 --mlm $D/mlm-roberta-large.jsonl $D/mlm-bert-large-wwm.jsonl "$@"; }
+  test -f $D/reranker/metrics.json || rr --features $F/test --extra-source autoavsr=$OLD direct=$D --dump 10 \
+    --baseline checkpoints/seamless-reranker-direct-stab8geo-20261218/test-selected.jsonl --output $D/reranker > $D/reranker.stdout 2>&1
+  CONFIG=$(jq -r .chosen $D/reranker/metrics.json)
+  rr --features checkpoints/autoavsr-features-wildvsr-stab8geo-20261220/wildvsr --test-hypotheses $D-wildvsr/hypotheses \
+    --extra-source autoavsr=$OLD direct=$D-wildvsr --config "$CONFIG" --dump 10 \
+    --baseline checkpoints/seamless-reranker-direct-wildvsr-20261218/test-selected.jsonl --output $D-wildvsr/reranker > $D-wildvsr/reranker.stdout 2>&1;;
 *) echo "unknown stage $STAGE"; exit 2;;
 esac
 echo "$STAGE done"
