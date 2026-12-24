@@ -1,0 +1,42 @@
+#!/usr/bin/env bash
+# Voting crop views of two lip-reading models for every set (VisualPhoneme/AUTOAVSR_PHONE_HEAD.md, 2026-12-24).
+#   views MODEL SET...   decode the views (MODEL: autoavsr, 7 views; braven, 4; usr2, 4). Resumable per clip.
+#   cross SET...         Auto-AVSR and SECOND (default braven) score each other's sentences
+# SETs: batch0000 batch0001 (Seamless), lrs3, wildvsr. Run behind the GPU lock.
+set -euo pipefail
+cd /home/elinzi/Coding/VALLRITE
+GPU="tools/with-vpa-gpu .venv-vpa-gpu/bin/python" P=checkpoints/pretrained
+where() {  # SET -> manifest and data root
+  case $1 in
+    batch*) echo "--manifest datasets/seamless-interaction/prepared/$1/manifest.jsonl --data-root datasets/seamless-interaction/prepared/$1";;
+    lrs3) echo "--manifest datasets/lrs3/manifests/test.jsonl --data-root datasets/lrs3";;
+    wildvsr) echo "--manifest datasets/wildvsr/manifest.jsonl --data-root datasets/wildvsr";;
+    *) echo "unknown set $1" >&2; exit 2;;
+  esac
+}
+model() {
+  case $1 in
+    autoavsr) echo "--checkpoint $P/autoavsr/LRS3_V_WER19.1/model.pth --units $P/autoavsr/tokens/unigram5000_units.txt";;
+    braven) echo "--raven --checkpoint $P/braven-large-st-high/model.pth --units $P/braven-large-st-high/unigram1000_units.txt";;
+    usr2) echo "--raven --checkpoint $P/usr2-huge-high/model.pth --units $P/usr2-huge-high/unigram1000_units.txt";;
+    *) echo "unknown model $1" >&2; exit 2;;
+  esac
+}
+out() { [ $1 = autoavsr ] && echo checkpoints/multiview-20261224/$2 || echo checkpoints/multiview-$1-20261224/$2; }
+attempts() { for _ in 1 2 3 4; do timeout 30000 "$@" && return; sleep 60; done; return 1; }  # a thermal kill resumes
+STAGE=$1; shift
+case $STAGE in
+views)
+  M=$1; shift
+  for s in "$@"; do
+    attempts $GPU -m VisualPhoneme.multiview_nbest $(model $M) $(where $s) --top $([ $M = autoavsr ] && echo 4 || echo 1) --output $(out $M $s)
+  done;;
+cross)
+  B=${SECOND:-braven}
+  for s in "$@"; do
+    attempts $GPU -m VisualPhoneme.multiview_cross $(model $B) $(where $s) --own $(out $B $s) --texts $(out autoavsr $s)/views.jsonl
+    attempts $GPU -m VisualPhoneme.multiview_cross $(model autoavsr) $(where $s) --own $(out autoavsr $s) --texts $(out $B $s)/views.jsonl --name cross-$B.jsonl
+  done;;
+*) echo "unknown stage $STAGE"; exit 2;;
+esac
+echo "$STAGE done"

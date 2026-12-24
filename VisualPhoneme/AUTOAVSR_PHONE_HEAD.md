@@ -1248,3 +1248,17 @@ other's sentences (`VisualPhoneme/multiview_cross.py`); 1-best by the weighted m
 
 At 0.2: -1.54 against Auto-AVSR's voting views (CI -2.46 to -0.68), best of top 20 21.84%, of the pool 14.53%.
 The weight is read on the same clips; the reranker will fit its own.
+
+### Voting views in the direct system: declared before running, 2026-12-24
+
+- Views: Auto-AVSR 7 per clip, BRAVEn 4 (43.35% in the pilot with 4, 43.57% with 11), for all 9,916 Seamless clips, LRS3
+  test and WildVSR, always starting from the raw crops. Each model scores the other's sentences.
+- Candidates: the best 20 distinct phone strings of the pool. (a) Auto-AVSR's voting views alone; (b) both models, the
+  order given by 0.8 Auto-AVSR + 0.2 BRAVEn (the pilot's weight; Seamless). Reranker features as in the direct system,
+  plus the second model's own score. 9B LM, both masked LMs and head C's phone evidence unchanged (head C on the
+  picked crops of both sides).
+- Gate: 5-fold Seamless CV below the direct system's 38.85%. (a) and (b) are each read once on LRS3 test (against the
+  direct system on picked crops, 23.33%, and on raw crops, 24.25%) and on WildVSR (against 36.58%), whichever passes.
+- Then the listwise chooser retrained on the better of the two by Seamless CV, against the 22.96% stack.
+- If the larger model of the second family (USR 2.0 Huge, published 17.6%; its download is over quota today) arrives,
+  it replaces BRAVEn only if it is better on the same 800 Seamless pilot clips.
