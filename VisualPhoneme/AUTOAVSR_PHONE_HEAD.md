@@ -1392,3 +1392,16 @@ hurts FLARE, and in the mix the two cancel. It was chosen on validation with Aut
 |---|---|---|---|
 | Auto-AVSR, 7 views | 24.71% | 23.19% | -1.52 (-2.42 to -0.62) |
 | FLARE, 3 views | 22.46% | 23.72% | +1.26 (+0.43 to +2.12) |
+
+**Repair for Auto-AVSR only, FLARE on the original crops: not run on test.** The idea came from the test diagnostic above,
+so it needed validation support first: 260 synthetically damaged LRS3 validation clips that the gate changes (seen in
+training by both models), beam 1-best of one stabilised view, no LM.
+
+| | correct crop | damaged | damaged, realigned | difference (95% CI) |
+|---|---|---|---|---|
+| Auto-AVSR | 9.42% (not stabilised) | 15.65% | 15.32% | -0.33 (-1.77 to +1.04) |
+| FLARE | 18.35% (not stabilised) | 19.93% | 20.49% | +0.56 (-0.59 to +1.84) |
+
+Same directions as on test, both within noise: no confirmation, so no second test read. FLARE loses far less than
+Auto-AVSR from misplaced crops (1.6 against 6.2 points here), so crop position is unlikely to explain most of its gap
+to the published 15.9%; the missing face stream is untested. `realign_test_crops.py` stays as a tool, not in the system.
