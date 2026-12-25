@@ -1421,3 +1421,19 @@ sentences. Comparison only: the system stays all-9B, and both downloaded models 
   once on WildVSR (against 31.93% and 37.30%). The raw-crop row is reported beside it as the published recipe.
 - Reading: if it beats 17.55% on LRS3 (CI below 0), feeding visual features to the LLM is worth pursuing for the 9B. If not,
   the published lead is mostly the video.
+
+### Our own face + lip phone model, pilot: declared before running, 2026-12-25
+
+Aim (user): one lip reader of our own, with face and lips, feeding the 9B, instead of combining published models. First
+question: does the whole face help a phone model trained from scratch, with no other lip reader involved?
+
+- Data: LRS3 trainval, about 31 h, human transcripts (`VisualPhoneme/face_lip_crops.py`): the whole frame at 96x96 and the
+  mouth crop at 96x96. Dev is 5% of the talks, never trained on; the old validation set shares 889 of its 913 talks with the
+  training clips, so it cannot be used here.
+- Model (`VisualPhoneme/train_face_lip.py`): two ResNet-18 branches, conformer of 8 layers and width 384, phone CTC, 52M
+  parameters. Each training clip is shown with both branches (50%), lips only (25%) or face only (25%), 30 passes. The last
+  pass is read, not the best one. Wiring check: 32 clips are memorised to 0% PER with every input.
+- Primary: dev PER with face + lips minus lips only, 95% CI from resampling talks. The face helps if the CI is below 0.
+  Secondary: face only; the same difference by head turn (0-15, 15-30, over 30 degrees), where the face should help most.
+- Limits: one model answers for all inputs, so "lips only" is not a model trained on lips alone; a speaker can appear in
+  two talks. PER will be far above the pretrained readers'; only the difference between inputs is the result.

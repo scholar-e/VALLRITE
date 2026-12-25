@@ -1,0 +1,216 @@
+"""Our own face + lip phone model, trained from scratch on LRS3 with human transcripts (no other lip reader involved).
+
+Two Conv3D/ResNet-18 branches (whole face, mouth crop; face_lip_crops.py), joined per frame, a conformer, phone CTC.
+In training each clip is shown with both branches, the mouth alone or the face alone, so one model answers for all
+three. Dev clips come from talks that are never trained on. Reports greedy phone error rate (PER) per input.
+
+Resumable: OUTPUT/last.pt; a PAUSE file in OUTPUT stops the run after saving. The first pass goes from short clips to
+long ones, since CTC from scratch does not start on long clips.
+"""
+import argparse
+import json
+import logging
+import math
+from pathlib import Path
+import random
+import time
+
+import numpy as np
+import torch
+from torch import nn
+from torch.utils.data import DataLoader, Dataset
+
+from VisualPhoneme.autoavsr_encoder import ConformerLayer, RelPositionalEncoding
+from VisualPhoneme.data import PHONE_TO_ID, PHONEMES
+from VisualPhoneme.evaluate_autoavsr_ctc import edit_counts
+from VisualPhoneme.finetune_autoavsr_encoder import prepare_frames
+from VisualPhoneme.model import AutoAvsrVisualFrontend
+from VisualPhoneme.thermal import ThermalGuard
+from VisualPhoneme.train_autoavsr_phone_head import greedy_phones
+
+LOGGER = logging.getLogger(__name__)
+INPUTS = {"face+lip": (1, 1), "lip": (0, 1), "face": (1, 0)}
+
+
+class FaceLipPhones(nn.Module):
+    def __init__(self, width: int = 384, layers: int = 8, heads: int = 6, dropout: float = 0.1):
+        super().__init__()
+        self.frontends = nn.ModuleList(AutoAvsrVisualFrontend() for _ in range(2))  # face, lip
+        self.project = nn.ModuleList(nn.Sequential(nn.Linear(512, width), nn.LayerNorm(width)) for _ in range(2))
+        self.missing = nn.Parameter(torch.zeros(2, width))
+        self.join = nn.Linear(2 * width, width)
+        self.positions, self.dropout = RelPositionalEncoding(width), nn.Dropout(dropout)
+        self.layers = nn.ModuleList(ConformerLayer(width, heads, 4 * width, 31, dropout) for _ in range(layers))
+        self.norm, self.phones = nn.LayerNorm(width), nn.Linear(width, len(PHONEMES) + 1)
+
+    def forward(self, video: torch.Tensor, lengths: torch.Tensor, shown: torch.Tensor) -> torch.Tensor:
+        """video [batch, 2, time, 1, 88, 88], shown [batch, 2] bool -> phone log probabilities [batch, time, 40]"""
+        valid = torch.arange(video.shape[2], device=video.device)[None] < lengths[:, None]
+        video = video * valid[:, None, :, None, None, None]
+        streams = [torch.where(shown[:, i, None, None], self.project[i](self.frontends[i](video[:, i])), self.missing[i])
+                   for i in range(2)]
+        x, positions = self.positions(self.join(torch.cat(streams, -1)))
+        x = self.dropout(x)
+        for layer in self.layers:
+            x = layer(x, positions, valid)
+        return self.phones(self.norm(x)).float().log_softmax(-1)
+
+
+class Clips(Dataset):
+    def __init__(self, rows: list[dict], root: Path, augment: bool):
+        self.rows, self.root, self.augment, self.rng = rows, root, augment, None
+
+    def __len__(self) -> int:
+        return len(self.rows)
+
+    def __getitem__(self, index: int):
+        row = self.rows[index]
+        frames = np.load(self.root / row["crops"], allow_pickle=False)
+        streams = []
+        if self.augment:
+            self.rng = self.rng or random.Random(torch.initial_seed())
+            flip = self.rng.random() < 0.5  # the same for both branches
+        for stream in frames:
+            if self.augment:  # prepare_frames would flip each branch on its own
+                top, left = self.rng.randint(0, 8), self.rng.randint(0, 8)
+                stream = np.pad(stream[:, top:top + 88, left:left + 88], ((0, 0), (4, 4), (4, 4)))
+                stream = stream[:, :, ::-1] if flip else stream
+                stream = stream.copy()
+                for _ in range(max(1, len(stream) // 50)):  # hide short stretches
+                    span = self.rng.randint(0, 10)
+                    start = self.rng.randint(0, max(0, len(stream) - span))
+                    stream[start:start + span] = 0
+            streams.append(prepare_frames(stream, None))
+        return torch.stack(streams), torch.tensor([PHONE_TO_ID[p] for p in row["phonemes"]]), index
+
+
+def collate(items):
+    videos, phones, indices = zip(*items)
+    lengths = torch.tensor([v.shape[1] for v in videos])
+    batch = videos[0].new_zeros(len(videos), 2, int(lengths.max()), *videos[0].shape[2:])
+    for slot, video in enumerate(videos):
+        batch[slot, :, :video.shape[1]] = video
+    return batch, lengths, torch.cat(phones), torch.tensor([len(p) for p in phones]), list(indices)
+
+
+def batches(rows: list[dict], frames: int, rng: random.Random | None) -> list[list[int]]:
+    """Clips of similar length together, at most ``frames`` padded frames each; shuffled when ``rng`` is given."""
+    order = sorted(range(len(rows)), key=lambda i: rows[i]["frames"] + (rng.uniform(0, 12) if rng else 0))
+    result, current = [], []
+    for i in order:
+        if current and max([rows[j]["frames"] for j in current] + [rows[i]["frames"]]) * (len(current) + 1) > frames:
+            result.append(current)
+            current = []
+        current.append(i)
+    return result + [current]
+
+
+@torch.inference_mode()
+def evaluate(model: FaceLipPhones, rows: list[dict], root: Path, frames: int, inputs=INPUTS) -> dict[str, list[int]]:
+    """Phone edits of every clip, per input."""
+    model.eval()
+    edits = {name: [0] * len(rows) for name in inputs}
+    for video, lengths, _, _, indices in DataLoader(Clips(rows, root, False), batch_sampler=batches(rows, frames, None),
+                                                    collate_fn=collate, num_workers=2):
+        video, lengths = video.cuda(), lengths.cuda()
+        for name in inputs:
+            shown = torch.tensor(INPUTS[name], device="cuda").bool().expand(len(video), 2)
+            with torch.autocast("cuda", dtype=torch.bfloat16):
+                out = model(video, lengths, shown).cpu()
+            for slot, i in enumerate(indices):
+                reference = [PHONE_TO_ID[p] for p in rows[i]["phonemes"]]
+                edits[name][i] = sum(edit_counts(reference, greedy_phones(out[slot, :int(lengths[slot])])))
+    model.train()
+    return edits
+
+
+def main() -> None:
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--crops", type=Path, default=Path("datasets/lrs3/face-lip-crops"))
+    parser.add_argument("--output", type=Path, required=True)
+    parser.add_argument("--passes", type=int, default=30)
+    parser.add_argument("--max-minutes", type=float, required=True, help="stop and save after this long (resumable)")
+    parser.add_argument("--frames", type=int, default=2400, help="padded frames per batch")
+    parser.add_argument("--max-clip", type=int, default=400, help="longer training clips are left out")
+    parser.add_argument("--lr", type=float, default=5e-4)
+    parser.add_argument("--warmup", type=int, default=2000)
+    parser.add_argument("--overfit", type=int, help="wiring check: train and score on this many clips, no augmentation")
+    parser.add_argument("--seed", type=int, default=0)
+    args = parser.parse_args()
+    args.output.mkdir(parents=True, exist_ok=True)
+    logging.basicConfig(level=logging.INFO, format="%(asctime)s %(filename)s:%(lineno)d %(message)s", force=True,
+                        handlers=[logging.FileHandler(args.output / "run.log"), logging.StreamHandler()])
+    torch.manual_seed(args.seed)
+    torch.set_num_threads(2)
+    rows = [json.loads(line) for line in (args.crops / "index.jsonl").open()]
+    feasible = lambda r: r["frames"] >= len(r["phonemes"]) + sum(a == b for a, b in zip(r["phonemes"], r["phonemes"][1:]))
+    train = [r for r in rows if r["split"] == "train" and r["frames"] <= args.max_clip and feasible(r)]
+    dev = [r for r in rows if r["split"] == "dev"]
+    assert not {r["talk"] for r in train} & {r["talk"] for r in dev}
+    if args.overfit:
+        train = dev = sorted(train, key=lambda r: r["frames"])[:args.overfit]
+    phones = sum(len(r["phonemes"]) for r in dev)
+    model = FaceLipPhones().cuda().train()
+    LOGGER.info("%d training clips (%.1f h), %d dev clips, %.1fM parameters", len(train),
+                sum(r["frames"] for r in train) / 90000, len(dev), sum(p.numel() for p in model.parameters()) / 1e6)
+    decay = [p for p in model.parameters() if p.ndim > 1]
+    optimizer = torch.optim.AdamW([{"params": decay, "weight_decay": 0.03},
+                                   {"params": [p for p in model.parameters() if p.ndim <= 1], "weight_decay": 0.0}],
+                                  lr=args.lr, betas=(0.9, 0.98), fused=True)
+    per_pass = len(batches(train, args.frames, random.Random(0)))
+    total, first, step, started, last = args.passes * per_pass, 0, 0, time.monotonic(), args.output / "last.pt"
+    if last.exists():
+        state = torch.load(last, map_location="cpu", weights_only=True)
+        model.load_state_dict(state["model"])
+        optimizer.load_state_dict(state["optimizer"])
+        first, step = state["passes"], state["step"]
+        LOGGER.info("resumed after %d passes", first)
+    choose = torch.tensor(list(INPUTS.values())).bool()
+    stop = False
+    with ThermalGuard(args.output, True):
+        for number in range(first, args.passes):
+            rng = random.Random(f"{args.seed}/{number}")
+            plan = batches(train, args.frames, rng)
+            if number:
+                rng.shuffle(plan)
+            losses, seen, clock = [], 0, time.monotonic()
+            for video, lengths, targets, sizes, _ in DataLoader(Clips(train, args.crops, not args.overfit), num_workers=4,
+                                                                batch_sampler=plan, collate_fn=collate, pin_memory=True):
+                progress = min(1.0, step / total)
+                for group in optimizer.param_groups:
+                    group["lr"] = args.lr * min(1, (step + 1) / args.warmup) * (0.02 + 0.49 * (1 + math.cos(math.pi * progress)))
+                shown = choose[torch.multinomial(torch.tensor([0.5, 0.25, 0.25]), len(video), replacement=True)].cuda()
+                with torch.autocast("cuda", dtype=torch.bfloat16):
+                    out = model(video.cuda(non_blocking=True), lengths.cuda(), shown)
+                loss = nn.functional.ctc_loss(out.transpose(0, 1), targets.cuda(), lengths, sizes, zero_infinity=True)
+                optimizer.zero_grad(set_to_none=True)
+                loss.backward()
+                nn.utils.clip_grad_norm_(model.parameters(), 5.0)
+                optimizer.step()
+                step += 1
+                losses.append(loss.detach())
+                seen += int(lengths.sum())
+                if step % 200 == 0:
+                    LOGGER.info("pass %d step %d/%d loss %.3f, %.0f frames/s", number + 1, step, total,
+                                torch.stack(losses[-200:]).mean(), seen / (time.monotonic() - clock))
+            scores = evaluate(model, dev, args.crops, args.frames)
+            LOGGER.info("pass %d: dev PER %s", number + 1,
+                        ", ".join(f"{name} {100 * sum(e) / phones:.2f}%" for name, e in scores.items()))
+            with (args.output / "dev.jsonl").open("a") as out:
+                out.write(json.dumps({"passes": number + 1, "step": step} |
+                                     {name: sum(e) / phones for name, e in scores.items()}) + "\n")
+            (args.output / "dev-clips.json").write_text(json.dumps(
+                {"clip_ids": [r["clip_id"] for r in dev], "phones": [len(r["phonemes"]) for r in dev], "edits": scores}))
+            torch.save({"model": model.state_dict(), "optimizer": optimizer.state_dict(), "passes": number + 1, "step": step},
+                       last.with_suffix(".tmp"))
+            last.with_suffix(".tmp").rename(last)
+            if (args.output / "PAUSE").exists() or time.monotonic() - started > 60 * args.max_minutes:
+                LOGGER.info("stopped after pass %d; run again to go on", number + 1)
+                stop = True
+                break
+    if not stop:
+        LOGGER.info("finished %d passes", args.passes)
+
+
+if __name__ == "__main__":
+    main()
