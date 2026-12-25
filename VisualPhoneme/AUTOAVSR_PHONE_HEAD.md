@@ -1375,3 +1375,20 @@ Those clips are decoded again by both models; nothing is refitted (reranker conf
 adapter as on 2026-12-24; head C's evidence keeps its crops). One read. Primary: with the chooser, against 17.55%.
 Secondary: reranker only, against 17.90%. It becomes the reported LRS3 system only if the primary difference is below
 zero with a 95% CI that excludes zero; otherwise it is logged as a tie. The gain expected is well under a point.
+
+### Result: realigned test crops, no gain (17.78% against 17.55%, a tie), 2026-12-25
+
+| LRS3 test | original crops | realigned | difference (95% CI) |
+|---|---|---|---|
+| with the chooser (primary) | 17.55% | 17.78% | +0.23 (-0.26 to +0.74; 64 better / 65 worse) |
+| reranker only | 17.90% | 18.22% | +0.32 (-0.19 to +0.84; 45 / 63) |
+
+By the declared rule the reported system stays on the original crops, 17.55%.
+
+Why (diagnostic on test labels, 737 changed clips, each model's own voted 1-best, no LM): the repair helps Auto-AVSR and
+hurts FLARE, and in the mix the two cancel. It was chosen on validation with Auto-AVSR only, which was an omission.
+
+| | original | realigned | difference (95% CI) |
+|---|---|---|---|
+| Auto-AVSR, 7 views | 24.71% | 23.19% | -1.52 (-2.42 to -0.62) |
+| FLARE, 3 views | 22.46% | 23.72% | +1.26 (+0.43 to +2.12) |
