@@ -1405,3 +1405,19 @@ training by both models), beam 1-best of one stabilised view, no LM.
 Same directions as on test, both within noise: no confirmation, so no second test read. FLARE loses far less than
 Auto-AVSR from misplaced crops (1.6 against 6.2 points here), so crop position is unlikely to explain most of its gap
 to the published 15.9%; the missing face stream is untested. `realign_test_crops.py` stays as a tool, not in the system.
+
+### FLARE + LLM on our crops, a comparison: declared before running, 2026-12-25
+
+Question: is FLARE-LLM (published 13.2% LRS3 with face and lip video, 34.3% WildVSR lip-only) better than our system on the
+same input, or is its LRS3 lead the video? Its LLM (Qwen2.5-7B + LoRA) reads the visual features; ours picks among finished
+sentences. Comparison only: the system stays all-9B, and both downloaded models are deleted afterwards.
+
+- `VisualPhoneme/flare_llm_baseline.py`: the FLARE encoder we already use (the authors froze it), their projection and LoRA
+  (huggingface.co/Anony94/FLARE-checkpoints, lipreading_exp_2_large_face_lip_s2, sha256 412a92e1...) on Qwen/Qwen2.5-7B.
+  Lips only, face features zero, their prompt, beam 30, temperature 1.2. Our port, not compared with the authors' code.
+- Seamless first, the 800 pilot clips: raw crop (the published recipe), stabilised crop, and a vote of our three FLARE views.
+  FLARE's small decoder has 41.13 / 39.24 / 39.04% there, the mix with Auto-AVSR 34.49%.
+- The recipe with the lowest Seamless WER is read once on LRS3 test (against 17.55%, and FLARE's small decoder 22.24%) and
+  once on WildVSR (against 31.93% and 37.30%). The raw-crop row is reported beside it as the published recipe.
+- Reading: if it beats 17.55% on LRS3 (CI below 0), feeding visual features to the LLM is worth pursuing for the 9B. If not,
+  the published lead is mostly the video.
