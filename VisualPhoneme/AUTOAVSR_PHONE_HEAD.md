@@ -1341,3 +1341,37 @@ Trained on all 9,295 Seamless lists; weight 10 fitted on the 400 held-out Seamle
 
 53.8% of LRS3 clips are fully correct. As on 2026-12-18 the chooser is worth about 0.3 to 0.5 points; on LRS3 that is
 within noise, so (b) without it is nearly as good and needs no trained 9B. Oracle of its 10 candidates: 9.54% LRS3.
+
+### Realigned LRS3 test crops: where they are broken, a repair, declaration, 2026-12-25
+
+**Original video: closed.** The official page (mm.kaist.ac.kr/datasets/lip_reading) says downloads are no longer available; the
+raw mirror found on Hugging Face is disabled (DMCA), and its test split was the same `mattymchen/lrs3-test` crops.
+
+**What is on disk.** `LRS3_landmarks/test` holds original-frame landmarks for all 1,321 test clips under their video names.
+The crops keep that archive's folder order (whole videos, clips shuffled inside), so crops and landmark files can be
+matched from clip lengths plus mouth/nose shape over time, without transcripts (shape alone: 331 of 339 validation clips
+right among 339 rivals). 1,239 matches are certain; the other 82 clips stay untouched.
+
+**The damage** (FAN points in the crop against the matched landmarks): the mean zoom is right (0.99; 0.98 on correct
+validation crops), position is not: wobble p90 12.6 px against 3.4 px. In the worst clips the crop jumps to a cheek or ear
+or loses the mouth. Diagnostic on test labels, chosen from nothing: the 17.90% system makes 13.7% errors on the fifth of
+clips with the smallest offset and 27.8% on the largest (harder poses are part of that; rank correlation with yaw 0.24).
+
+**The repair** (`VisualPhoneme/realign_test_crops.py`): frames more than 6 px off are shifted to the standard place.
+Chosen on LRS3 validation clips with synthetic damage (greedy word CTC of Auto-AVSR, always followed by the stabiliser):
+
+| | set A, 240 clips | severe part | set B, 300 fresh clips | severe part |
+|---|---|---|---|---|
+| correct crops | 16.88% | 16.0% | 17.34% | 13.5% |
+| damaged, stabilised (what we do now) | 21.61% | 32.6% | 24.39% | 33.7% |
+| shift frames > 6 px off | 20.88% | 25.5% | 23.76% | 28.3% |
+| difference (95% CI) | -0.73 (-1.75 to +0.21) | | -0.63 (-1.52 to +0.24) | |
+
+Set A chose the method among about 25 variants, set B confirms it. Worse than the stabiliser alone: correcting every frame
+(FAN is 2-3 px off), centring the mouth without the landmarks (+2.3 / +3.8), filling lost pixels from other frames.
+
+**Declared before any score on repaired test crops** (`tools/run-realigned`): 10,039 of 75,626 frames shifted in 737 clips.
+Those clips are decoded again by both models; nothing is refitted (reranker configuration and Seamless lists, chooser
+adapter as on 2026-12-24; head C's evidence keeps its crops). One read. Primary: with the chooser, against 17.55%.
+Secondary: reranker only, against 17.90%. It becomes the reported LRS3 system only if the primary difference is below
+zero with a 95% CI that excludes zero; otherwise it is logged as a tie. The gain expected is well under a point.

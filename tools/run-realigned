@@ -1,0 +1,54 @@
+#!/usr/bin/env bash
+# The Auto-AVSR + FLARE system on LRS3 test with the realigned crops (VisualPhoneme/AUTOAVSR_PHONE_HEAD.md, 2026-12-25).
+# Only the clips in test-realigned.jsonl are decoded again; reranker and chooser are the ones fitted on Seamless.
+# Run behind the GPU lock. Resumable.
+set -euo pipefail
+cd /home/elinzi/Coding/VALLRITE
+GPU="tools/with-vpa-gpu .venv-vpa-gpu/bin/python" PY=.venv-vpa-gpu/bin/python QPY=.venv-qwen/bin/python P=checkpoints/pretrained
+OLD=checkpoints/autoavsr-word-source-20261216-pipeline9b LIKE=checkpoints/posterior-headC-pretrainall-20261207/phones20
+BASE=checkpoints/multiview-direct-flare-20261224 D=checkpoints/multiview-direct-flare-realigned-20261225
+F=checkpoints/autoavsr-features-stab8geo-20261218
+A=checkpoints/multiview-20261224 B=checkpoints/multiview-flare-20261224 CHANGED=datasets/lrs3/manifests/test-realigned.jsonl
+AM="--checkpoint $P/autoavsr/LRS3_V_WER19.1/model.pth --units $P/autoavsr/tokens/unigram5000_units.txt"
+BM="--flare --checkpoint $P/flare-large/model.pth --units $P/flare-large/units.txt"
+IN="--manifest $CHANGED --data-root datasets/lrs3"
+mkdir -p $D
+seed() {  # FILE: the unchanged clips' rows of lrs3 as the start of lrs3-realigned
+  local to=$1/lrs3-realigned/$2
+  mkdir -p $1/lrs3-realigned
+  test -f $to || { jq -c --slurpfile c $CHANGED '($c | map(.clip_id)) as $x | select(.clip_id | IN($x[]) | not)' $1/lrs3/$2 > $to.tmp; mv $to.tmp $to; }
+}
+seed $A views.jsonl; seed $A cross-flare.jsonl; seed $B views.jsonl; seed $B cross.jsonl
+timeout 7200 $GPU -m VisualPhoneme.multiview_nbest $AM $IN --top 4 --output $A/lrs3-realigned
+timeout 7200 $GPU -m VisualPhoneme.multiview_nbest $BM $IN --top 0 --output $B/lrs3-realigned
+timeout 7200 $GPU -m VisualPhoneme.multiview_cross $BM $IN --own $B/lrs3-realigned --texts $A/lrs3-realigned/views.jsonl
+timeout 7200 $GPU -m VisualPhoneme.multiview_cross $AM $IN --own $A/lrs3-realigned --texts $B/lrs3-realigned/views.jsonl --name cross-flare.jsonl
+wc -l {$A,$B}/lrs3-realigned/*.jsonl
+$PY -m CompetitiveWordDecoder.multiview_merge --first $A/{batch0000,batch0001,lrs3-realigned} \
+  --second $B/{batch0000,batch0001,lrs3-realigned} --first-cross cross-flare.jsonl --weight 0.5 --output $D/nbest.jsonl
+$PY -m CompetitiveWordDecoder.direct_source --nbest $D/nbest.jsonl --output $D \
+  --clips $(for n in select report seamless seamless-b0r seamless-b1a seamless-b1b; do echo $n=$LIKE/$n/phone-hypotheses.jsonl; done)
+ln -sf $(realpath $BASE/lm-direct.jsonl) $D/lm-direct.jsonl
+ln -sf $(realpath $BASE/lm-new.jsonl) $D/lm-flare.jsonl
+SKIP="$($PY -c 'from CompetitiveWordDecoder import seamless_reranker as s; print(" ".join(s.LM_FILES))') $(ls $OLD/lm-*.jsonl) $D/lm-direct.jsonl $D/lm-flare.jsonl"
+test -f $D/lm-new.jsonl || {
+  timeout 7200 tools/with-vpa-gpu $QPY -m CompetitiveWordDecoder.lm_sentence_scores \
+    --scores $D/phones20/*/decode*/ranked/scores.jsonl --skip $SKIP --batch-size 8 --output $D/lm-new.tmp > $D/lm-new.log 2>&1
+  mv $D/lm-new.tmp $D/lm-new.jsonl; }
+for m in roberta-large=FacebookAI/roberta-large bert-large-wwm=google-bert/bert-large-uncased-whole-word-masking; do
+  O=$D/mlm-${m%%=*}.jsonl
+  test -f $O && continue
+  timeout 7200 tools/with-vpa-gpu $QPY -m CompetitiveWordDecoder.mlm_sentence_scores --sentences $D/lm-new.jsonl \
+    --model ${m#*=} --output $O.new > ${O%.jsonl}.log 2>&1
+  cat $BASE/mlm-${m%%=*}.jsonl $O.new > $O.tmp; mv $O.tmp $O
+done
+test -f $D/reranker/metrics.json || OMP_NUM_THREADS=2 MKL_NUM_THREADS=2 nice -n 19 $PY -m CompetitiveWordDecoder.seamless_reranker \
+  --only direct --seamless-features $F/batch0000 $F/batch0001 --mlm $D/mlm-roberta-large.jsonl $D/mlm-bert-large-wwm.jsonl \
+  --features $F/test --extra-source autoavsr=$OLD direct=$D --dump 10 --config "$(jq -r .chosen $BASE/reranker/metrics.json)" \
+  --baseline $BASE/reranker/test-selected.jsonl --output $D/reranker > $D/reranker.stdout 2>&1
+mkdir -p $D/chooser
+ln -sfn $(realpath $BASE/chooser/adapter) $D/chooser/adapter  # evaluation only
+test -f $D/chooser/metrics.json || timeout 7200 tools/with-vpa-gpu $QPY -m CompetitiveWordDecoder.train_listwise_chooser \
+  --shuffle --permutations 4 --lists $D/reranker/lists.jsonl \
+  --evidence $D/hypotheses checkpoints/posterior-headC-pretrainall-stab8geo-20261218/phones20 --output $D/chooser
+echo "realigned done"
