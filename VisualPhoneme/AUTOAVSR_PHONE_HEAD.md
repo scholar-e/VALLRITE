@@ -1437,3 +1437,24 @@ question: does the whole face help a phone model trained from scratch, with no o
   Secondary: face only; the same difference by head turn (0-15, 15-30, over 30 degrees), where the face should help most.
 - Limits: one model answers for all inputs, so "lips only" is not a model trained on lips alone; a speaker can appear in
   two talks. PER will be far above the pretrained readers'; only the difference between inputs is the result.
+
+### FLARE + LLM result: 20.29% on our LRS3 crops, worse than our 17.55%, 2026-12-25
+
+Port check on 60 LRS3 clips FLARE was trained on: small decoder 14.67% (3 views), LLM 10.68% (raw crop). Then:
+
+| | Seamless, 800 clips | LRS3 test | LRS3 against ours (95% CI) |
+|---|---|---|---|
+| FLARE, small decoder, 3 views | 39.04% | 22.24% | +4.69 (+3.73 to +5.71) |
+| **FLARE + LLM, raw crop** (declared options: lowest on Seamless; also the published recipe) | 43.81% | **20.29%** | **+2.74 (+1.71 to +3.75)** |
+| FLARE + LLM, stabilised / 3-view vote | 44.57 / 44.81% | 20.70 / 19.55% | +3.15 / +2.00 (+0.98 to +3.02) |
+| ours (two readers, reranker, 9B chooser) | | 17.55% | |
+
+- By the declared reading: it does not beat 17.55% on the same input, so its published 13.2% needs the better video (face
+  stream, official crops). The LLM does help FLARE on LRS3 (-1.96, CI -2.98 to -1.03) but hurts on unseen conversational
+  video (+4.77, CI +2.68 to +7.02), where it writes fluent sentences unrelated to the lips. It is one model against our
+  combination of two, so this does not show that our way of using an LLM is the better one.
+- WildVSR follows after the training run.
+
+Scoring note: our references drop words written with digits ("35 years" -> "years"): 24 LRS3 and 152 WildVSR clips. With the
+references as written our system has 17.60% (not 17.55%) on LRS3 and 31.96% (not 31.93%) on WildVSR; digits read as spoken
+words 17.44 / 31.66%. All comparisons in this file use the same references for every system.
