@@ -1453,7 +1453,7 @@ Port check on 60 LRS3 clips FLARE was trained on: small decoder 14.67% (3 views)
   stream, official crops). The LLM does help FLARE on LRS3 (-1.96, CI -2.98 to -1.03) but hurts on unseen conversational
   video (+4.77, CI +2.68 to +7.02), where it writes fluent sentences unrelated to the lips. It is one model against our
   combination of two, so this does not show that our way of using an LLM is the better one.
-- WildVSR follows after the training run.
+- WildVSR: see the last section.
 
 Scoring note: our references drop words written with digits ("35 years" -> "years"): 24 LRS3 and 152 WildVSR clips. With the
 references as written our system has 17.60% (not 17.55%) on LRS3 and 31.96% (not 31.93%) on WildVSR; digits read as spoken
@@ -1481,3 +1481,21 @@ Last pass (30 of 30), 1,549 dev clips from 199 unseen talks. Greedy PER:
   so more video alone would not fix this pilot.
 - Before any longer run, the face branch must read by itself: a tighter face crop with more pixels, and starting from the
   trained lip branch's weights or training face only first.
+
+### FLARE + LLM on WildVSR: 37.79% against our 31.93%, 2026-12-25
+
+All 2,854 clips, read once; raw crop is the declared row.
+
+| | WER | against ours (95% CI) | against FLARE's small decoder, 3 views |
+|---|---|---|---|
+| **FLARE + LLM, raw crop** | **37.79%** | **+5.86 (+4.29 to +7.54)** | +0.49 (-1.09 to +2.20) |
+| FLARE + LLM, stabilised / mirrored / 3-view vote | 37.35 / 36.67 / 40.52% | +5.42 / +4.74 / +8.59 | +0.05 / -0.62 / +3.22 |
+| FLARE, small decoder, 3 views | 37.30% | +5.37 (+4.69 to +6.07) | |
+| ours | 31.93% | | |
+
+- The LLM does not help FLARE here (a tie), as opposed to LRS3 (-1.96).
+- Our run is 3.5 points worse than the published lip-only 34.3%, while FLARE's small decoder is close to its published 36.9%.
+  Not explained: crops, scoring rules or an error in our port are all possible, since the port was not compared with the
+  authors' code. The published 34.3% is also above our 31.93%, so the ranking on WildVSR does not depend on it.
+  The same doubt applies to the LRS3 figure: part of the gap from 13.2% to 20.29% could be the port, not the video.
+- Outputs are in `checkpoints/flare-llm-20261225/`. The FLARE + LLM weights and Qwen2.5-7B were deleted, as agreed.
