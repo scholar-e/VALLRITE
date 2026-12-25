@@ -1329,3 +1329,15 @@ Where it comes from (diagnostic on the test sets, from the saved files; nothing 
 Next, as declared: the 9B listwise chooser retrained on (b)'s Seamless lists (better CV than (a)), `tools/run-multiview
 chooser flare`. Read once on LRS3 test, against (b)'s 17.90% and the 22.96% stack, and once on WildVSR against 32.42%.
 The reported number is the combined one (weight fitted on the 400 held-out Seamless clips), whatever the outcome.
+
+### Chooser on (b): 17.55% LRS3 (tie with the reranker), 31.93% WildVSR, 2026-12-24
+
+Trained on all 9,295 Seamless lists; weight 10 fitted on the 400 held-out Seamless clips (32.95 -> 30.87% there).
+
+| | Reranker (b) | Chooser alone | Combined (declared) | combined against (b) (95% CI) | against the best before today |
+|---|---|---|---|---|---|
+| LRS3 test | 17.90% | 19.10% | **17.55%** | -0.34 (-0.92 to +0.22), a tie | 22.96%: -5.41 (-6.47 to -4.38) |
+| WildVSR | 32.42% | 32.61% | **31.93%** | -0.49 (-0.86 to -0.15) | 36.58%: -4.65 (-5.17 to -4.12) |
+
+53.8% of LRS3 clips are fully correct. As on 2026-12-18 the chooser is worth about 0.3 to 0.5 points; on LRS3 that is
+within noise, so (b) without it is nearly as good and needs no trained 9B. Oracle of its 10 candidates: 9.54% LRS3.
