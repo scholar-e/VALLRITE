@@ -1458,3 +1458,26 @@ Port check on 60 LRS3 clips FLARE was trained on: small decoder 14.67% (3 views)
 Scoring note: our references drop words written with digits ("35 years" -> "years"): 24 LRS3 and 152 WildVSR clips. With the
 references as written our system has 17.60% (not 17.55%) on LRS3 and 31.96% (not 31.93%) on WildVSR; digits read as spoken
 words 17.44 / 31.66%. All comparisons in this file use the same references for every system.
+
+### Own face + lip pilot result: no difference, but the face branch never learned to read, 2026-12-25
+
+Last pass (30 of 30), 1,549 dev clips from 199 unseen talks. Greedy PER:
+
+| Clips | Face + lips | Lips only | Face only | Face + lips minus lips (95% CI, talks resampled) |
+|---|---|---|---|---|
+| all | 62.76% | 62.76% | 91.50% | 0.00 (-0.06 to +0.07) |
+| turned 0-15 degrees | 62.03% | 62.04% | 91.66% | -0.01 (-0.08 to +0.07) |
+| 15-30 | 62.85% | 62.80% | 91.61% | +0.05 (-0.06 to +0.16) |
+| over 30 | 63.94% | 63.98% | 91.10% | -0.04 (-0.16 to +0.08) |
+
+- By the declared reading: the face does not help this model, at any head angle.
+- This does not answer whether a face can help. Diagnosis after the result (60 training and 60 dev clips, 60-130 frames):
+  face only gives 91.2% PER on clips it was trained on, writes 0.12 phones per reference phone, and in the 4 clips printed
+  wrote the same "AH IH AH AH AH". The joined model ignores the face, so face + lips is the lips-only model.
+- Likely reasons, not tested: the whole 224x224 frame scaled to 96x96 leaves the mouth only a few pixels high, and the lip
+  branch learns first, so little pushes the face branch to learn. The 32-clip wiring check did not catch this, because
+  a model can memorise 32 clips without reading lips.
+- The lip branch is also far from trained: 61.8% on training clips against 62.3% on dev clips (same 60 + 60). It underfits,
+  so more video alone would not fix this pilot.
+- Before any longer run, the face branch must read by itself: a tighter face crop with more pixels, and starting from the
+  trained lip branch's weights or training face only first.
