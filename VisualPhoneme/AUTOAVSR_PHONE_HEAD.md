@@ -1526,3 +1526,22 @@ Last of 10 passes, 1,549 dev clips from 199 unseen talks: 61.47% (95% CI 60.42-6
   Secondary: face minus mouth, both minus face, and both minus mouth by head turn (0-15, 15-30, over 30 degrees).
 - Limits: one seed each, so a difference under about a point could be training noise even with a CI below 0; `both` has a
   second visual branch in use; the start was trained on mouth crops, which favours the mouth.
+
+### Mouth, face or both: no measurable difference at this level, 2026-12-26
+
+Last of 10 passes, 1,549 dev clips, 199 unseen talks, greedy PER; 95% CI from resampling talks.
+
+| Clips | Mouth | Face | Both | Both minus mouth (primary) | Face minus mouth |
+|---|---|---|---|---|---|
+| all | 61.42% | 61.47% | 61.30% | -0.12 (-0.38 to +0.14) | +0.05 (-0.21 to +0.31) |
+| turned 0-15 degrees | 60.62% | 60.87% | 60.67% | +0.04 (-0.38 to +0.47) | +0.24 (-0.15 to +0.61) |
+| 15-30 | 61.36% | 61.32% | 61.04% | -0.32 (-0.85 to +0.21) | -0.04 (-0.60 to +0.55) |
+| over 30 | 62.89% | 62.70% | 62.72% | -0.17 (-0.65 to +0.30) | -0.19 (-0.68 to +0.34) |
+
+- By the declared reading the face does not help. Both minus face: -0.17 (-0.42 to +0.07). The gain is not reliably larger on
+  turned heads (difference -0.21, CI -0.85 to +0.43).
+- The face crop (which contains the mouth) is as good as the mouth crop alone, within about 0.3 points, even though the start
+  was trained on mouth crops. A second mouth stream is therefore not needed at this level.
+- All three are weak readers: about 55% PER on 800 training clips and 61.5% on 800 dev clips (checked after the result). They
+  mostly underfit, with a 6.6-7.1 point gap to unseen talks. The published face gain (FLARE Base 32.9 -> 25.4% WER) is for a
+  much better, pretrained reader; whether ours would show it once it reads well is not answered here.
