@@ -1545,3 +1545,15 @@ Last of 10 passes, 1,549 dev clips, 199 unseen talks, greedy PER; 95% CI from re
 - All three are weak readers: about 55% PER on 800 training clips and 61.5% on 800 dev clips (checked after the result). They
   mostly underfit, with a 6.6-7.1 point gap to unseen talks. The published face gain (FLARE Base 32.9 -> 25.4% WER) is for a
   much better, pretrained reader; whether ours would show it once it reads well is not answered here.
+
+### Our face-only model on nine times the video: declared before running, 2026-12-27
+
+- Data: the 28.6 h of trainval clips so far plus the LRS3 pretrain segments (262,819 clips once every clip of our dev talks
+  is removed; no test ids), human transcripts. They have no supplied landmarks, so `face_windows.py` runs FAN and stores one
+  transform per frame; `train_face_lip.py --windows` crops from the videos while training, nothing else is written.
+- Landmark check, 1,549 dev clips through the face-only model: supplied landmarks 61.47% PER, FAN on every frame 61.47%,
+  every 2nd frame 61.87%, every 5th 62.88%. Every 2nd is used (about 3 h instead of 5.6 h); dev keeps the supplied landmarks.
+- Model: `checkpoints/face-alone-20261226` (61.47%) continued for 10 passes over all of it, same settings.
+- After pass 2: go on only if dev PER is at or below 59%. Final reading: last pass, dev PER with CI from resampling talks, and
+  the gap to training clips. The aim is a reader good enough to feed the 9B; for scale, head C on the pretrained Auto-AVSR
+  encoder has 26.9% on LRS3 test-select, a different set of clips.

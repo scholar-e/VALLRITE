@@ -63,17 +63,12 @@ def interpolate_landmarks(landmarks: list[np.ndarray | None]) -> np.ndarray | No
     return np.stack(filled)
 
 
-def crop_mouths(frames: list[np.ndarray], landmarks: np.ndarray,
-                reference: np.ndarray, margins: tuple[int, int, int, int] = (0, 0, 0, 0)) -> np.ndarray:
-    """frames: grayscale uint8 images; landmarks [time,68,2] in frame pixels; ``margins`` (top, bottom, left, right)
-    widen the 96x96 mouth patch, black outside the aligned canvas."""
-    if len(frames) != len(landmarks):
-        raise ValueError(f"{len(frames)} frames but {len(landmarks)} landmark frames")
+def mouth_windows(landmarks: np.ndarray, reference: np.ndarray):
+    """Per frame: the 2x3 transform onto the aligned canvas and the top and left of the 96x96 mouth window there."""
     if len(landmarks) < WINDOW_MARGIN:
         raise ValueError(f"fewer than {WINDOW_MARGIN} frames")
     stable_reference = reference[list(STABLE_POINTS)]
-    patches = []
-    for index, frame in enumerate(frames):
+    for index in range(len(landmarks)):
         margin = min(WINDOW_MARGIN // 2, index, len(landmarks) - 1 - index)
         smoothed = landmarks[index - margin:index + margin + 1].mean(axis=0)
         smoothed = smoothed + landmarks[index].mean(axis=0) - smoothed.mean(axis=0)
@@ -81,8 +76,6 @@ def crop_mouths(frames: list[np.ndarray], landmarks: np.ndarray,
                                                 stable_reference, method=cv2.LMEDS)[0]
         if transform is None:
             raise ValueError(f"affine estimation failed at frame {index}")
-        warped = cv2.warpAffine(frame, transform, (CANVAS, CANVAS), flags=cv2.INTER_LINEAR,
-                                borderMode=cv2.BORDER_CONSTANT, borderValue=0)
         mouth = smoothed[MOUTH] @ transform[:, :2].T + transform[:, 2]
         center_x, center_y = mouth.mean(axis=0)
         half = CROP // 2
@@ -90,15 +83,26 @@ def crop_mouths(frames: list[np.ndarray], landmarks: np.ndarray,
             raise ValueError(f"mouth too far from the aligned centre at frame {index}")
         top = int(round(np.clip(center_y - half, 0, CANVAS)))
         left = int(round(np.clip(center_x - half, 0, CANVAS)))
-        patch = warped[top:int(round(np.clip(center_y + half, 0, CANVAS))),
-                       left:int(round(np.clip(center_x + half, 0, CANVAS)))]
-        if patch.shape != (CROP, CROP):
-            raise ValueError(f"patch {patch.shape} at frame {index}")
+        if (int(round(np.clip(center_y + half, 0, CANVAS))) - top,
+                int(round(np.clip(center_x + half, 0, CANVAS))) - left) != (CROP, CROP):
+            raise ValueError(f"mouth window leaves the canvas at frame {index}")
+        yield transform, top, left
+
+
+def crop_mouths(frames: list[np.ndarray], landmarks: np.ndarray,
+                reference: np.ndarray, margins: tuple[int, int, int, int] = (0, 0, 0, 0)) -> np.ndarray:
+    """frames: grayscale uint8 images; landmarks [time,68,2] in frame pixels; ``margins`` (top, bottom, left, right)
+    widen the 96x96 mouth patch, black outside the aligned canvas."""
+    if len(frames) != len(landmarks):
+        raise ValueError(f"{len(frames)} frames but {len(landmarks)} landmark frames")
+    above, below, before, after = margins
+    patches = []
+    for frame, (transform, top, left) in zip(frames, mouth_windows(landmarks, reference)):
+        warped = cv2.warpAffine(frame, transform, (CANVAS, CANVAS), flags=cv2.INTER_LINEAR,
+                                borderMode=cv2.BORDER_CONSTANT, borderValue=0)
         if any(margins):
-            above, below, before, after = margins
-            patch = np.pad(warped, ((above, below), (before, after)))[top:top + above + CROP + below,
-                                                                      left:left + before + CROP + after]
-        patches.append(patch)
+            warped = np.pad(warped, ((above, below), (before, after)))
+        patches.append(warped[top:top + above + CROP + below, left:left + before + CROP + after])
     return np.stack(patches)
 
 

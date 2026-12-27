@@ -3,7 +3,8 @@
 Two Conv3D/ResNet-18 branches (whole face, mouth crop; face_lip_crops.py), joined per frame, a conformer, phone CTC.
 In training each clip is shown with both branches, the mouth alone or the face alone, so one model answers for all
 three. With one-stream crops (face_lip_crops.py --aligned-faces) the stream takes the mouth's place, so --init from a
-two-stream run starts it as a trained lip reader; --view picks the face, the mouth cut out of it, or both. Dev clips come from talks that are never trained on. Reports greedy phone error rate (PER) per input.
+two-stream run starts it as a trained lip reader; --view picks the face, the mouth cut out of it, or both. --windows adds training clips cropped from
+the videos as they are read (face_windows.py). Dev clips come from talks that are never trained on. Reports greedy phone error rate (PER) per input.
 
 Resumable: OUTPUT/last.pt; a PAUSE file in OUTPUT stops the run after saving. The first pass goes from short clips to
 long ones, since CTC from scratch does not start on long clips.
@@ -16,6 +17,7 @@ from pathlib import Path
 import random
 import time
 
+import cv2
 import numpy as np
 import torch
 from torch import nn
@@ -25,6 +27,7 @@ from torch.utils.data import DataLoader, Dataset
 from VisualPhoneme.autoavsr_encoder import ConformerLayer, RelPositionalEncoding
 from VisualPhoneme.data import PHONE_TO_ID, PHONEMES
 from VisualPhoneme.evaluate_autoavsr_ctc import edit_counts
+from VisualPhoneme.face_windows import crop_faces, read_frames
 from VisualPhoneme.finetune_autoavsr_encoder import prepare_frames
 from VisualPhoneme.model import AutoAvsrVisualFrontend
 from VisualPhoneme.thermal import ThermalGuard
@@ -80,16 +83,39 @@ class FaceLipPhones(nn.Module):
         return self.phones(self.norm(x)).float().log_softmax(-1)
 
 
+def window_rows(folder: Path, manifest: Path) -> tuple[list[dict], np.ndarray]:
+    """Clips of face_windows.py, each with the ``window`` where its transforms start in the returned array."""
+    rows, kept, transforms, total = {r["clip_id"]: r for r in map(json.loads, manifest.open())}, [], [], 0
+    for path in sorted(folder.glob("shard-*[0-9].npz")):
+        with np.load(path) as shard:
+            starts = [0, *shard["ends"][:-1]]
+            for clip_id, start in zip(shard["ids"].tolist(), starts):
+                row = rows[clip_id]
+                kept.append({"clip_id": clip_id, "talk": Path(row["video"]).parent.name, "split": "train", "video": row["video"],
+                             "frame_start": row["frame_start"], "frames": row["frames"], "phonemes": row["phonemes"],
+                             "window": total + int(start)})
+            transforms.append(shard["transforms"])
+            total += len(transforms[-1])
+    return kept, np.concatenate(transforms)
+
+
 class Clips(Dataset):
-    def __init__(self, rows: list[dict], root: Path, augment: bool):
+    def __init__(self, rows: list[dict], root: Path, augment: bool, transforms: np.ndarray | None = None,
+                 videos: Path = Path("datasets/lrs3")):
         self.rows, self.root, self.augment, self.rng = rows, root, augment, None
+        self.transforms, self.videos = transforms, videos
 
     def __len__(self) -> int:
         return len(self.rows)
 
     def __getitem__(self, index: int):
         row = self.rows[index]
-        frames = np.load(self.root / row["crops"], allow_pickle=False)
+        if "window" in row:
+            cv2.setNumThreads(1)
+            frames = crop_faces(read_frames(self.videos / row["video"], row["frame_start"], row["frames"]),
+                                self.transforms[row["window"]:row["window"] + row["frames"]])[None]
+        else:
+            frames = np.load(self.root / row["crops"], allow_pickle=False)
         streams = []
         if self.augment:
             self.rng = self.rng or random.Random(torch.initial_seed())
@@ -153,8 +179,13 @@ def evaluate(model: FaceLipPhones, rows: list[dict], root: Path, frames: int, in
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--crops", type=Path, default=Path("datasets/lrs3/face-lip-crops"))
+    parser.add_argument("--windows", type=Path, help="face_windows.py output: more training clips")
+    parser.add_argument("--manifest", type=Path, default=Path("datasets/lrs3/manifests/fan/pretrain-segments-all.jsonl"),
+                        help="the manifest --windows was made from")
     parser.add_argument("--output", type=Path, required=True)
     parser.add_argument("--passes", type=int, default=30)
+    parser.add_argument("--pause-after", type=int, help="stop and save after this pass; run again without it to go on")
+    parser.add_argument("--workers", type=int, default=4)
     parser.add_argument("--max-minutes", type=float, required=True, help="stop and save after this long (resumable)")
     parser.add_argument("--frames", type=int, default=2400, help="padded frames per batch")
     parser.add_argument("--max-clip", type=int, default=400, help="longer training clips are left out")
@@ -171,6 +202,10 @@ def main() -> None:
     torch.manual_seed(args.seed)
     torch.set_num_threads(2)
     rows = [json.loads(line) for line in (args.crops / "index.jsonl").open()]
+    transforms = None
+    if args.windows:
+        more, transforms = window_rows(args.windows, args.manifest)
+        rows += more
     feasible = lambda r: r["frames"] >= len(r["phonemes"]) + sum(a == b for a, b in zip(r["phonemes"], r["phonemes"][1:]))
     train = [r for r in rows if r["split"] == "train" and r["frames"] <= args.max_clip and feasible(r)]
     dev = [r for r in rows if r["split"] == "dev"]
@@ -211,7 +246,7 @@ def main() -> None:
             if number or args.init:
                 rng.shuffle(plan)
             losses, seen, clock = [], 0, time.monotonic()
-            for video, lengths, targets, sizes, _ in DataLoader(Clips(train, args.crops, not args.overfit), num_workers=4,
+            for video, lengths, targets, sizes, _ in DataLoader(Clips(train, args.crops, not args.overfit, transforms), num_workers=args.workers,
                                                                 batch_sampler=plan, collate_fn=collate, pin_memory=True):
                 progress = min(1.0, step / total)
                 for group in optimizer.param_groups:
@@ -240,7 +275,7 @@ def main() -> None:
             torch.save({"model": model.state_dict(), "optimizer": optimizer.state_dict(), "passes": number + 1, "step": step},
                        last.with_suffix(".tmp"))
             last.with_suffix(".tmp").rename(last)
-            if (args.output / "PAUSE").exists() or time.monotonic() - started > 60 * args.max_minutes:
+            if (args.output / "PAUSE").exists() or number + 1 == args.pause_after or time.monotonic() - started > 60 * args.max_minutes:
                 LOGGER.info("stopped after pass %d; run again to go on", number + 1)
                 stop = True
                 break
