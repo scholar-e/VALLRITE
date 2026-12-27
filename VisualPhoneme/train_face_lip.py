@@ -2,7 +2,8 @@
 
 Two Conv3D/ResNet-18 branches (whole face, mouth crop; face_lip_crops.py), joined per frame, a conformer, phone CTC.
 In training each clip is shown with both branches, the mouth alone or the face alone, so one model answers for all
-three. Dev clips come from talks that are never trained on. Reports greedy phone error rate (PER) per input.
+three. With one-stream crops (face_lip_crops.py --aligned-faces) the stream takes the mouth's place, so --init from a
+two-stream run starts it as a trained lip reader. Dev clips come from talks that are never trained on. Reports greedy phone error rate (PER) per input.
 
 Resumable: OUTPUT/last.pt; a PAUSE file in OUTPUT stops the run after saving. The first pass goes from short clips to
 long ones, since CTC from scratch does not start on long clips.
@@ -30,6 +31,7 @@ from VisualPhoneme.train_autoavsr_phone_head import greedy_phones
 
 LOGGER = logging.getLogger(__name__)
 INPUTS = {"face+lip": (1, 1), "lip": (0, 1), "face": (1, 0)}
+ONE_STREAM = {"alone": (0, 1)}
 
 
 class FaceLipPhones(nn.Module):
@@ -44,11 +46,11 @@ class FaceLipPhones(nn.Module):
         self.norm, self.phones = nn.LayerNorm(width), nn.Linear(width, len(PHONEMES) + 1)
 
     def forward(self, video: torch.Tensor, lengths: torch.Tensor, shown: torch.Tensor) -> torch.Tensor:
-        """video [batch, 2, time, 1, 88, 88], shown [batch, 2] bool -> phone log probabilities [batch, time, 40]"""
+        """video [batch, 2 or 1 (the second branch's), time, 1, size, size], shown [batch, 2] bool -> phone log probabilities [batch, time, 40]"""
         valid = torch.arange(video.shape[2], device=video.device)[None] < lengths[:, None]
         video = video * valid[:, None, :, None, None, None]
-        streams = [torch.where(shown[:, i, None, None], self.project[i](self.frontends[i](video[:, i])), self.missing[i])
-                   for i in range(2)]
+        streams = [torch.where(shown[:, i, None, None], self.project[i](self.frontends[i](video[:, i - 2])), self.missing[i])
+                   if i or video.shape[1] == 2 else self.missing[i].expand(*valid.shape, -1) for i in range(2)]
         x, positions = self.positions(self.join(torch.cat(streams, -1)))
         x = self.dropout(x)
         for layer in self.layers:
@@ -70,24 +72,26 @@ class Clips(Dataset):
         if self.augment:
             self.rng = self.rng or random.Random(torch.initial_seed())
             flip = self.rng.random() < 0.5  # the same for both branches
+        margin = frames.shape[-1] // 12  # 96 -> 88, 144 -> 132
+        size, half = frames.shape[-1] - margin, margin // 2
         for stream in frames:
             if self.augment:  # prepare_frames would flip each branch on its own
-                top, left = self.rng.randint(0, 8), self.rng.randint(0, 8)
-                stream = np.pad(stream[:, top:top + 88, left:left + 88], ((0, 0), (4, 4), (4, 4)))
+                top, left = self.rng.randint(0, margin), self.rng.randint(0, margin)
+                stream = np.pad(stream[:, top:top + size, left:left + size], ((0, 0), (half, half), (half, half)))
                 stream = stream[:, :, ::-1] if flip else stream
                 stream = stream.copy()
                 for _ in range(max(1, len(stream) // 50)):  # hide short stretches
                     span = self.rng.randint(0, 10)
                     start = self.rng.randint(0, max(0, len(stream) - span))
                     stream[start:start + span] = 0
-            streams.append(prepare_frames(stream, None))
+            streams.append(prepare_frames(stream, None, size))
         return torch.stack(streams), torch.tensor([PHONE_TO_ID[p] for p in row["phonemes"]]), index
 
 
 def collate(items):
     videos, phones, indices = zip(*items)
     lengths = torch.tensor([v.shape[1] for v in videos])
-    batch = videos[0].new_zeros(len(videos), 2, int(lengths.max()), *videos[0].shape[2:])
+    batch = videos[0].new_zeros(len(videos), len(videos[0]), int(lengths.max()), *videos[0].shape[2:])
     for slot, video in enumerate(videos):
         batch[slot, :, :video.shape[1]] = video
     return batch, lengths, torch.cat(phones), torch.tensor([len(p) for p in phones]), list(indices)
@@ -106,7 +110,7 @@ def batches(rows: list[dict], frames: int, rng: random.Random | None) -> list[li
 
 
 @torch.inference_mode()
-def evaluate(model: FaceLipPhones, rows: list[dict], root: Path, frames: int, inputs=INPUTS) -> dict[str, list[int]]:
+def evaluate(model: FaceLipPhones, rows: list[dict], root: Path, frames: int, inputs: dict) -> dict[str, list[int]]:
     """Phone edits of every clip, per input."""
     model.eval()
     edits = {name: [0] * len(rows) for name in inputs}
@@ -114,7 +118,7 @@ def evaluate(model: FaceLipPhones, rows: list[dict], root: Path, frames: int, in
                                                     collate_fn=collate, num_workers=2):
         video, lengths = video.cuda(), lengths.cuda()
         for name in inputs:
-            shown = torch.tensor(INPUTS[name], device="cuda").bool().expand(len(video), 2)
+            shown = torch.tensor(inputs[name], device="cuda").bool().expand(len(video), 2)
             with torch.autocast("cuda", dtype=torch.bfloat16):
                 out = model(video, lengths, shown).cpu()
             for slot, i in enumerate(indices):
@@ -135,6 +139,7 @@ def main() -> None:
     parser.add_argument("--lr", type=float, default=5e-4)
     parser.add_argument("--warmup", type=int, default=2000)
     parser.add_argument("--overfit", type=int, help="wiring check: train and score on this many clips, no augmentation")
+    parser.add_argument("--init", type=Path, help="start from the weights of this last.pt")
     parser.add_argument("--seed", type=int, default=0)
     args = parser.parse_args()
     args.output.mkdir(parents=True, exist_ok=True)
@@ -165,13 +170,19 @@ def main() -> None:
         optimizer.load_state_dict(state["optimizer"])
         first, step = state["passes"], state["step"]
         LOGGER.info("resumed after %d passes", first)
-    choose = torch.tensor(list(INPUTS.values())).bool()
+    elif args.init:
+        model.load_state_dict(torch.load(args.init, map_location="cpu", weights_only=True)["model"])
+    inputs = INPUTS if len(np.load(args.crops / dev[0]["crops"], mmap_mode="r")) == 2 else ONE_STREAM
+    report = lambda scores: ", ".join(f"{name} {100 * sum(e) / phones:.2f}%" for name, e in scores.items())
+    if args.init and not step:
+        LOGGER.info("before training: dev PER %s", report(evaluate(model, dev, args.crops, args.frames, inputs)))
+    choose = torch.tensor(list(inputs.values())).bool()
     stop = False
     with ThermalGuard(args.output, True):
         for number in range(first, args.passes):
             rng = random.Random(f"{args.seed}/{number}")
             plan = batches(train, args.frames, rng)
-            if number:
+            if number or args.init:
                 rng.shuffle(plan)
             losses, seen, clock = [], 0, time.monotonic()
             for video, lengths, targets, sizes, _ in DataLoader(Clips(train, args.crops, not args.overfit), num_workers=4,
@@ -179,7 +190,7 @@ def main() -> None:
                 progress = min(1.0, step / total)
                 for group in optimizer.param_groups:
                     group["lr"] = args.lr * min(1, (step + 1) / args.warmup) * (0.02 + 0.49 * (1 + math.cos(math.pi * progress)))
-                shown = choose[torch.multinomial(torch.tensor([0.5, 0.25, 0.25]), len(video), replacement=True)].cuda()
+                shown = choose[torch.multinomial(torch.tensor([0.5, 0.25, 0.25][:len(inputs)]), len(video), replacement=True)].cuda()
                 with torch.autocast("cuda", dtype=torch.bfloat16):
                     out = model(video.cuda(non_blocking=True), lengths.cuda(), shown)
                 loss = nn.functional.ctc_loss(out.transpose(0, 1), targets.cuda(), lengths, sizes, zero_infinity=True)
@@ -193,9 +204,8 @@ def main() -> None:
                 if step % 200 == 0:
                     LOGGER.info("pass %d step %d/%d loss %.3f, %.0f frames/s", number + 1, step, total,
                                 torch.stack(losses[-200:]).mean(), seen / (time.monotonic() - clock))
-            scores = evaluate(model, dev, args.crops, args.frames)
-            LOGGER.info("pass %d: dev PER %s", number + 1,
-                        ", ".join(f"{name} {100 * sum(e) / phones:.2f}%" for name, e in scores.items()))
+            scores = evaluate(model, dev, args.crops, args.frames, inputs)
+            LOGGER.info("pass %d: dev PER %s", number + 1, report(scores))
             with (args.output / "dev.jsonl").open("a") as out:
                 out.write(json.dumps({"passes": number + 1, "step": step} |
                                      {name: sum(e) / phones for name, e in scores.items()}) + "\n")

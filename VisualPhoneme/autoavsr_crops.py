@@ -64,8 +64,9 @@ def interpolate_landmarks(landmarks: list[np.ndarray | None]) -> np.ndarray | No
 
 
 def crop_mouths(frames: list[np.ndarray], landmarks: np.ndarray,
-                reference: np.ndarray) -> np.ndarray:
-    """frames: grayscale uint8 images; landmarks [time,68,2] in frame pixels."""
+                reference: np.ndarray, margins: tuple[int, int, int, int] = (0, 0, 0, 0)) -> np.ndarray:
+    """frames: grayscale uint8 images; landmarks [time,68,2] in frame pixels; ``margins`` (top, bottom, left, right)
+    widen the 96x96 mouth patch, black outside the aligned canvas."""
     if len(frames) != len(landmarks):
         raise ValueError(f"{len(frames)} frames but {len(landmarks)} landmark frames")
     if len(landmarks) < WINDOW_MARGIN:
@@ -93,6 +94,10 @@ def crop_mouths(frames: list[np.ndarray], landmarks: np.ndarray,
                        left:int(round(np.clip(center_x + half, 0, CANVAS)))]
         if patch.shape != (CROP, CROP):
             raise ValueError(f"patch {patch.shape} at frame {index}")
+        if any(margins):
+            above, below, before, after = margins
+            patch = np.pad(warped, ((above, below), (before, after)))[top:top + above + CROP + below,
+                                                                      left:left + before + CROP + after]
         patches.append(patch)
     return np.stack(patches)
 

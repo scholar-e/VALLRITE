@@ -66,14 +66,14 @@ def read_rows(manifest: Path, root: Path) -> list[dict]:
     return rows
 
 
-def prepare_frames(frames: np.ndarray, rng: random.Random | None) -> torch.Tensor:
-    """uint8 [T,96,96] -> normalized [T,1,88,88]; random crop and flip when ``rng`` is given."""
+def prepare_frames(frames: np.ndarray, rng: random.Random | None, size: int = AUTOAVSR_CROP) -> torch.Tensor:
+    """uint8 [T,96,96] -> normalized [T,1,size,size]; random crop and flip when ``rng`` is given."""
     height, width = frames.shape[1:]
     if rng is None:
-        top, left = (height - AUTOAVSR_CROP) // 2, (width - AUTOAVSR_CROP) // 2
+        top, left = (height - size) // 2, (width - size) // 2
     else:
-        top, left = rng.randint(0, height - AUTOAVSR_CROP), rng.randint(0, width - AUTOAVSR_CROP)
-    crop = frames[:, top:top + AUTOAVSR_CROP, left:left + AUTOAVSR_CROP]
+        top, left = rng.randint(0, height - size), rng.randint(0, width - size)
+    crop = frames[:, top:top + size, left:left + size]
     if rng is not None and rng.random() < 0.5:
         crop = crop[:, :, ::-1]
     video = torch.from_numpy(np.ascontiguousarray(crop)).float()

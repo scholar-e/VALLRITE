@@ -1499,3 +1499,14 @@ All 2,854 clips, read once; raw crop is the declared row.
   authors' code. The published 34.3% is also above our 31.93%, so the ranking on WildVSR does not depend on it.
   The same doubt applies to the LRS3 figure: part of the gap from 13.2% to 20.29% could be the port, not the video.
 - Outputs are in `checkpoints/flare-llm-20261225/`. The FLARE + LLM weights and Qwen2.5-7B were deleted, as agreed.
+
+### Can the face branch read at all: declared before running, 2026-12-26
+
+- Input: the aligned face, brows to chin, 144x144 at the mouth crop's scale (`face_lip_crops.py --aligned-faces`; the mouth
+  crop is exactly a sub-window, checked on 64 clips), 132x132 after cropping. Same clips and same dev talks as the pilot.
+- Model: the pilot's lip branch and conformer, last pass, given the face instead of the mouth
+  (`train_face_lip.py --init`), 10 passes, otherwise the same settings. Dev PER is also reported before training.
+- Reading, last pass (not best), against 91.50% for the failed face branch and 62.76% for lips only: at or below 70% the
+  branch reads, and face + lips is compared again; 70-80% is partial; above 80% we stop.
+- Limits: this only tests whether the branch learns. It has had 10 more passes than the lips-only model, so a lower PER than
+  62.76% would not show that the face is better than the mouth; that needs the mouth crop trained for the same 10 passes.
