@@ -1557,3 +1557,18 @@ Last of 10 passes, 1,549 dev clips, 199 unseen talks, greedy PER; 95% CI from re
 - After pass 2: go on only if dev PER is at or below 59%. Final reading: last pass, dev PER with CI from resampling talks, and
   the gap to training clips. The aim is a reader good enough to feed the 9B; for scale, head C on the pretrained Auto-AVSR
   encoder has 26.9% on LRS3 test-select, a different set of clips.
+
+### Large face-only run stopped after pass 2: 63.22%, above the declared 59%, 2026-12-27
+
+Dev PER 61.47% before, 64.67% after pass 1, 63.22% after pass 2, so the run was stopped as declared (`last.pt` can go on).
+262,749 of 262,819 clips got landmarks.
+
+- The check was badly chosen: it reads the model while the learning rate is near its peak (4.5e-4 of 5e-4). The three small
+  10-pass runs also got worse there (67.66-67.90% after pass 2, at the same rate) and fell to 61.3-61.5% only as the rate
+  went down. That was visible before this rule was declared. At the same rate the large run is about 4.5 points better, after
+  ten times the steps, so this neither passes the rule nor shows that more video does not help.
+- It is learning slowly: training loss 2.52 to 2.46 over the two passes. PER (greedy) on 800 trainval training clips 62.61%,
+  1,500 new training clips 66.18%, dev 63.22%: no gap to its own training clips, so it underfits and more video is not what
+  limits it at this stage. The new clips are harder (66.0% for the small model too).
+- Possible limit, not tested: about 0.45 phones per video frame (over 0.6 in 8% of clips) leaves CTC little room at one output per frame. Our phone
+  heads on the Auto-AVSR encoder use two outputs per frame.
