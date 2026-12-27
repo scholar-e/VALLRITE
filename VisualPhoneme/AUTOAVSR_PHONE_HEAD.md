@@ -1510,3 +1510,19 @@ All 2,854 clips, read once; raw crop is the declared row.
   branch reads, and face + lips is compared again; 70-80% is partial; above 80% we stop.
 - Limits: this only tests whether the branch learns. It has had 10 more passes than the lips-only model, so a lower PER than
   62.76% would not show that the face is better than the mouth; that needs the mouth crop trained for the same 10 passes.
+
+### The face branch reads: 61.47% PER from the face alone, 2026-12-26
+
+Last of 10 passes, 1,549 dev clips from 199 unseen talks: 61.47% (95% CI 60.42-62.54), from 88.50% before training and
+91.50% for the pilot's failed face branch. It passes the declared 70%. The pilot's lips-only 62.76% is not a fair reference
+(10 passes fewer).
+
+### Mouth, face or both, same start and same training: declared before running, 2026-12-26
+
+- Three models, one per view, all from the pilot's lip branch with the settings of the run above (10 passes, same seed and
+  batches): `--view face` (done, 61.47%), `--view mouth` (the mouth cut out of the same face crop) and `--view both` (each
+  branch starts as a copy of the lip branch). Checked: `mouth` equals the pilot's lips-only output exactly before training.
+- Primary, last pass: dev PER of both minus mouth, 95% CI from resampling talks. The face helps if the CI is below 0.
+  Secondary: face minus mouth, both minus face, and both minus mouth by head turn (0-15, 15-30, over 30 degrees).
+- Limits: one seed each, so a difference under about a point could be training noise even with a CI below 0; `both` has a
+  second visual branch in use; the start was trained on mouth crops, which favours the mouth.

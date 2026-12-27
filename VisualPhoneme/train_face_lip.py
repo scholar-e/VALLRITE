@@ -3,7 +3,7 @@
 Two Conv3D/ResNet-18 branches (whole face, mouth crop; face_lip_crops.py), joined per frame, a conformer, phone CTC.
 In training each clip is shown with both branches, the mouth alone or the face alone, so one model answers for all
 three. With one-stream crops (face_lip_crops.py --aligned-faces) the stream takes the mouth's place, so --init from a
-two-stream run starts it as a trained lip reader. Dev clips come from talks that are never trained on. Reports greedy phone error rate (PER) per input.
+two-stream run starts it as a trained lip reader; --view picks the face, the mouth cut out of it, or both. Dev clips come from talks that are never trained on. Reports greedy phone error rate (PER) per input.
 
 Resumable: OUTPUT/last.pt; a PAUSE file in OUTPUT stops the run after saving. The first pass goes from short clips to
 long ones, since CTC from scratch does not start on long clips.
@@ -19,6 +19,7 @@ import time
 import numpy as np
 import torch
 from torch import nn
+from torch.utils.checkpoint import checkpoint
 from torch.utils.data import DataLoader, Dataset
 
 from VisualPhoneme.autoavsr_encoder import ConformerLayer, RelPositionalEncoding
@@ -31,12 +32,15 @@ from VisualPhoneme.train_autoavsr_phone_head import greedy_phones
 
 LOGGER = logging.getLogger(__name__)
 INPUTS = {"face+lip": (1, 1), "lip": (0, 1), "face": (1, 0)}
-ONE_STREAM = {"alone": (0, 1)}
+VIEWS = {"face": (0, 1), "mouth": (0, 1), "both": (1, 1)}  # of an aligned face; one model per view
+MOUTH = (..., slice(44, 132), slice(22, 110))  # the centre 88x88 of the mouth crop within the centre 132x132 of the face
 
 
 class FaceLipPhones(nn.Module):
-    def __init__(self, width: int = 384, layers: int = 8, heads: int = 6, dropout: float = 0.1):
+    def __init__(self, width: int = 384, layers: int = 8, heads: int = 6, dropout: float = 0.1,
+                 view: str | None = None):
         super().__init__()
+        self.view = view
         self.frontends = nn.ModuleList(AutoAvsrVisualFrontend() for _ in range(2))  # face, lip
         self.project = nn.ModuleList(nn.Sequential(nn.Linear(512, width), nn.LayerNorm(width)) for _ in range(2))
         self.missing = nn.Parameter(torch.zeros(2, width))
@@ -45,12 +49,30 @@ class FaceLipPhones(nn.Module):
         self.layers = nn.ModuleList(ConformerLayer(width, heads, 4 * width, 31, dropout) for _ in range(layers))
         self.norm, self.phones = nn.LayerNorm(width), nn.Linear(width, len(PHONEMES) + 1)
 
+    def branch(self, i: int, video: torch.Tensor, shown: torch.Tensor) -> torch.Tensor:
+        return torch.where(shown[:, i, None, None], self.project[i](self.frontends[i](video)), self.missing[i])
+
+    @torch.no_grad()
+    def share_second(self) -> None:
+        """Start the first branch as a copy of the second; the join gives each half the weight the second had."""
+        for part in (self.frontends, self.project):
+            part[0].load_state_dict(part[1].state_dict())
+        half = self.missing.shape[1]
+        self.join.bias += self.join.weight[:, :half] @ self.missing[0]
+        self.join.weight[:] = self.join.weight[:, half:].repeat(1, 2) / 2
+
     def forward(self, video: torch.Tensor, lengths: torch.Tensor, shown: torch.Tensor) -> torch.Tensor:
         """video [batch, 2 or 1 (the second branch's), time, 1, size, size], shown [batch, 2] bool -> phone log probabilities [batch, time, 40]"""
         valid = torch.arange(video.shape[2], device=video.device)[None] < lengths[:, None]
         video = video * valid[:, None, :, None, None, None]
-        streams = [torch.where(shown[:, i, None, None], self.project[i](self.frontends[i](video[:, i - 2])), self.missing[i])
-                   if i or video.shape[1] == 2 else self.missing[i].expand(*valid.shape, -1) for i in range(2)]
+        first, second = video[:, 0], video[:, -1]
+        if video.shape[1] == 1:
+            first = first if self.view == "both" else None
+            second = second if self.view == "face" else second[MOUTH]
+        streams = [self.missing[0].expand(*valid.shape, -1) if first is None else self.branch(0, first, shown),
+                   # both views of one batch only fit on the card when one branch is recomputed in the backward pass
+                   checkpoint(self.branch, 1, second, shown, use_reentrant=False) if self.view == "both" and self.training
+                   else self.branch(1, second, shown)]
         x, positions = self.positions(self.join(torch.cat(streams, -1)))
         x = self.dropout(x)
         for layer in self.layers:
@@ -139,6 +161,7 @@ def main() -> None:
     parser.add_argument("--lr", type=float, default=5e-4)
     parser.add_argument("--warmup", type=int, default=2000)
     parser.add_argument("--overfit", type=int, help="wiring check: train and score on this many clips, no augmentation")
+    parser.add_argument("--view", choices=VIEWS, help="needed for one-stream crops")
     parser.add_argument("--init", type=Path, help="start from the weights of this last.pt")
     parser.add_argument("--seed", type=int, default=0)
     args = parser.parse_args()
@@ -155,7 +178,7 @@ def main() -> None:
     if args.overfit:
         train = dev = sorted(train, key=lambda r: r["frames"])[:args.overfit]
     phones = sum(len(r["phonemes"]) for r in dev)
-    model = FaceLipPhones().cuda().train()
+    model = FaceLipPhones(view=args.view).cuda().train()
     LOGGER.info("%d training clips (%.1f h), %d dev clips, %.1fM parameters", len(train),
                 sum(r["frames"] for r in train) / 90000, len(dev), sum(p.numel() for p in model.parameters()) / 1e6)
     decay = [p for p in model.parameters() if p.ndim > 1]
@@ -172,7 +195,10 @@ def main() -> None:
         LOGGER.info("resumed after %d passes", first)
     elif args.init:
         model.load_state_dict(torch.load(args.init, map_location="cpu", weights_only=True)["model"])
-    inputs = INPUTS if len(np.load(args.crops / dev[0]["crops"], mmap_mode="r")) == 2 else ONE_STREAM
+        if args.view == "both":
+            model.share_second()
+    assert len(np.load(args.crops / dev[0]["crops"], mmap_mode="r")) == (1 if args.view else 2)
+    inputs = {args.view: VIEWS[args.view]} if args.view else INPUTS
     report = lambda scores: ", ".join(f"{name} {100 * sum(e) / phones:.2f}%" for name, e in scores.items())
     if args.init and not step:
         LOGGER.info("before training: dev PER %s", report(evaluate(model, dev, args.crops, args.frames, inputs)))
