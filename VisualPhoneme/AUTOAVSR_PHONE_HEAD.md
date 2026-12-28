@@ -1580,3 +1580,16 @@ rate warmed up and then brought all the way down within the pass: (A) unchanged,
 output starting as a copy of the old one, so it starts with the same greedy phones (checked on 8 clips).
 Reading at the end of the pass, dev PER: A at or below 59% passes the fair check. B minus A with a 95% CI from resampling
 talks says whether two outputs help. If neither is at or below 59%, this design is not scaled further. One seed each.
+
+### Fair check 59.55%, two outputs per frame 60.32%: neither reaches 59%, 2026-12-28
+
+| Last pass, 1,549 dev clips | Dev PER (95% CI) | 800 trainval training clips | 1,500 new training clips |
+|---|---|---|---|
+| small run (28.6 h, 10 passes) | 61.47% (60.42-62.54) | 54.84% | 65.99% (not trained on) |
+| A: large run, rate brought down, one output | 59.55% (58.35-60.78) | 57.81% | 62.10% |
+| B: the same with two outputs per frame | 60.32% (59.20-61.44) | 58.61% | 62.86% |
+
+- By the declared reading this design is not scaled further. A misses 59% by 0.55 points; its interval includes 59%.
+- Two outputs do not help: B minus A +0.77 (+0.50 to +1.02), a small difference from one seed each. CTC room is not the limit.
+- Large minus small: -1.91 (-2.26 to -1.55), so ten times the video helped a little. A is only 1.7 points better on
+  training clips than on dev: the model still underfits. Errors on 150 dev clips (A): 31% substitutions, 27% deletions, 2% insertions.
