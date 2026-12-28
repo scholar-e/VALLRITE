@@ -1593,3 +1593,15 @@ talks says whether two outputs help. If neither is at or below 59%, this design 
 - Two outputs do not help: B minus A +0.77 (+0.50 to +1.02), a small difference from one seed each. CTC room is not the limit.
 - Large minus small: -1.91 (-2.26 to -1.55), so ten times the video helped a little. A is only 1.7 points better on
   training clips than on dev: the model still underfits. Errors on 150 dev clips (A): 31% substitutions, 27% deletions, 2% insertions.
+
+### Telling the model when each phone happens: declared before running, 2026-12-28
+
+- Labels: `audio-teacher-full-forced`, accepted ones only: 28,241 of 30,408 training clips (an earlier count of 29,581
+  included rejected ones). They mark each phone by a point of about 20 ms, not an interval, so each frame takes the nearest
+  phone within 0.1 s, else silence (`frame_phones`). From audio and human transcripts, no lip reader involved.
+- Check against LRS3's official word times, for the 2,923 clips of 500 talks whose sentence is also in pretrain, after removing one offset
+  per clip: word centres 13 ms off at the median, 48 ms at 90%, 73 ms at 95% (a frame is 40 ms). A constant offset would not show.
+- Test: the face-only run again (same start, clips, seed, 10 passes) plus frame cross entropy at weight 1 on a separate layer
+  that is not used for reading (`train_face_lip.py --timing`). Before training the phone output is unchanged.
+- Reading, last pass, dev PER against 61.47%, 95% CI from resampling talks: at or below 58.5% the timing clearly helps and the
+  same labels are worth making for the large set (LRS3 supplies its word times). Above it, no more training from scratch this way.

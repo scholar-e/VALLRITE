@@ -4,7 +4,7 @@ Two Conv3D/ResNet-18 branches (whole face, mouth crop; face_lip_crops.py), joine
 In training each clip is shown with both branches, the mouth alone or the face alone, so one model answers for all
 three. With one-stream crops (face_lip_crops.py --aligned-faces) the stream takes the mouth's place, so --init from a
 two-stream run starts it as a trained lip reader; --view picks the face, the mouth cut out of it, or both. --windows adds training clips cropped from
-the videos as they are read (face_windows.py). Dev clips come from talks that are never trained on. Reports greedy phone error rate (PER) per input.
+the videos as they are read (face_windows.py). --timing adds a second loss: which phone, or silence, each frame shows. Dev clips come from talks that are never trained on. Reports greedy phone error rate (PER) per input.
 
 Resumable: OUTPUT/last.pt; a PAUSE file in OUTPUT stops the run after saving. The first pass goes from short clips to
 long ones, since CTC from scratch does not start on long clips.
@@ -41,7 +41,7 @@ MOUTH = (..., slice(44, 132), slice(22, 110))  # the centre 88x88 of the mouth c
 
 class FaceLipPhones(nn.Module):
     def __init__(self, width: int = 384, layers: int = 8, heads: int = 6, dropout: float = 0.1,
-                 view: str | None = None, outputs: int = 1):
+                 view: str | None = None, outputs: int = 1, timing: bool = False):
         super().__init__()
         self.view, self.outputs = view, outputs
         self.frontends = nn.ModuleList(AutoAvsrVisualFrontend() for _ in range(2))  # face, lip
@@ -51,6 +51,7 @@ class FaceLipPhones(nn.Module):
         self.positions, self.dropout = RelPositionalEncoding(width), nn.Dropout(dropout)
         self.layers = nn.ModuleList(ConformerLayer(width, heads, 4 * width, 31, dropout) for _ in range(layers))
         self.norm, self.phones = nn.LayerNorm(width), nn.Linear(width, outputs * (len(PHONEMES) + 1))
+        self.timing = nn.Linear(width, len(PHONEMES) + 1) if timing else None  # training only; 0 is silence
 
     def branch(self, i: int, video: torch.Tensor, shown: torch.Tensor) -> torch.Tensor:
         return torch.where(shown[:, i, None, None], self.project[i](self.frontends[i](video)), self.missing[i])
@@ -61,6 +62,8 @@ class FaceLipPhones(nn.Module):
         for name in ("phones.weight", "phones.bias"):
             copies = len(self.get_parameter(name)) // len(weights[name])
             weights[name] = torch.cat([weights[name]] * copies)
+        if self.timing:  # new, unless the other run had it
+            weights = {f"timing.{k}": v for k, v in self.timing.state_dict().items()} | weights
         self.load_state_dict(weights)
 
     @torch.no_grad()
@@ -72,7 +75,7 @@ class FaceLipPhones(nn.Module):
         self.join.bias += self.join.weight[:, :half] @ self.missing[0]
         self.join.weight[:] = self.join.weight[:, half:].repeat(1, 2) / 2
 
-    def forward(self, video: torch.Tensor, lengths: torch.Tensor, shown: torch.Tensor) -> torch.Tensor:
+    def forward(self, video: torch.Tensor, lengths: torch.Tensor, shown: torch.Tensor, with_timing: bool = False):
         """video [batch, 2 or 1 (the second branch's), time, 1, size, size], shown [batch, 2] bool -> phone log probabilities [batch, outputs * time, 40]"""
         valid = torch.arange(video.shape[2], device=video.device)[None] < lengths[:, None]
         video = video * valid[:, None, :, None, None, None]
@@ -88,7 +91,33 @@ class FaceLipPhones(nn.Module):
         x = self.dropout(x)
         for layer in self.layers:
             x = layer(x, positions, valid)
-        return self.phones(self.norm(x)).float().unflatten(-1, (self.outputs, -1)).flatten(1, 2).log_softmax(-1)
+        x = self.norm(x)
+        phones = self.phones(x).float().unflatten(-1, (self.outputs, -1)).flatten(1, 2).log_softmax(-1)
+        return (phones, self.timing(x).float()) if with_timing else phones
+
+
+def frame_phones(points: list, frames: int, reach: float = 0.1) -> np.ndarray:
+    """Phone id of every video frame from audio alignment points [start, end, phone]: the nearest within ``reach`` s, else 0."""
+    points = [((a + b) / 2, PHONE_TO_ID[p.rstrip("012")]) for a, b, p in points if p.rstrip("012") in PHONE_TO_ID]
+    if not points:
+        return np.full(frames, -100)
+    times, ids = np.array([t for t, _ in points]), np.array([i for _, i in points])
+    distance = np.abs((np.arange(frames)[:, None] + 0.5) / 25 - times)
+    nearest = distance.argmin(1)
+    return np.where(distance[np.arange(frames), nearest] <= reach, ids[nearest], 0)
+
+
+def add_timing(rows: list[dict], labels: Path) -> int:
+    """Give clips with an accepted audio alignment (audio-teacher-full-forced) their ``timing``; returns how many."""
+    files = {"/".join(Path(r["source"]).with_suffix("").parts[-3:]): r["alignment"]
+             for r in map(json.loads, labels.open()) if r["status"] == "accepted"}
+    count = 0
+    for row in rows:
+        path = files.get(row["clip_id"].split(":")[1])
+        if path:
+            row["timing"] = frame_phones(json.loads(Path(path).read_text())["tiers"]["phones"]["entries"], row["frames"])
+            count += 1
+    return count
 
 
 def window_rows(folder: Path, manifest: Path) -> tuple[list[dict], np.ndarray]:
@@ -141,16 +170,18 @@ class Clips(Dataset):
                     start = self.rng.randint(0, max(0, len(stream) - span))
                     stream[start:start + span] = 0
             streams.append(prepare_frames(stream, None, size))
-        return torch.stack(streams), torch.tensor([PHONE_TO_ID[p] for p in row["phonemes"]]), index
+        return torch.stack(streams), torch.tensor([PHONE_TO_ID[p] for p in row["phonemes"]]), index, \
+            torch.from_numpy(np.asarray(row.get("timing", np.full(row["frames"], -100)), dtype=np.int64))
 
 
 def collate(items):
-    videos, phones, indices = zip(*items)
+    videos, phones, indices, timing = zip(*items)
     lengths = torch.tensor([v.shape[1] for v in videos])
     batch = videos[0].new_zeros(len(videos), len(videos[0]), int(lengths.max()), *videos[0].shape[2:])
     for slot, video in enumerate(videos):
         batch[slot, :, :video.shape[1]] = video
-    return batch, lengths, torch.cat(phones), torch.tensor([len(p) for p in phones]), list(indices)
+    return batch, lengths, torch.cat(phones), torch.tensor([len(p) for p in phones]), list(indices), \
+        nn.utils.rnn.pad_sequence(timing, batch_first=True, padding_value=-100)
 
 
 def batches(rows: list[dict], frames: int, rng: random.Random | None) -> list[list[int]]:
@@ -170,7 +201,7 @@ def evaluate(model: FaceLipPhones, rows: list[dict], root: Path, frames: int, in
     """Phone edits of every clip, per input."""
     model.eval()
     edits = {name: [0] * len(rows) for name in inputs}
-    for video, lengths, _, _, indices in DataLoader(Clips(rows, root, False), batch_sampler=batches(rows, frames, None),
+    for video, lengths, _, _, indices, _ in DataLoader(Clips(rows, root, False), batch_sampler=batches(rows, frames, None),
                                                     collate_fn=collate, num_workers=2):
         video, lengths = video.cuda(), lengths.cuda()
         for name in inputs:
@@ -192,6 +223,7 @@ def main() -> None:
                         help="the manifest --windows was made from")
     parser.add_argument("--output", type=Path, required=True)
     parser.add_argument("--passes", type=int, default=30)
+    parser.add_argument("--timing", type=Path, help="labels.jsonl of AudioPhonemeLabeler: adds the frame loss")
     parser.add_argument("--outputs", type=int, default=1, help="phone outputs per video frame")
     parser.add_argument("--pause-after", type=int, help="stop and save after this pass; run again without it to go on")
     parser.add_argument("--workers", type=int, default=4)
@@ -219,10 +251,12 @@ def main() -> None:
     train = [r for r in rows if r["split"] == "train" and r["frames"] <= args.max_clip and feasible(r)]
     dev = [r for r in rows if r["split"] == "dev"]
     assert not {r["talk"] for r in train} & {r["talk"] for r in dev}
+    if args.timing:
+        LOGGER.info("%d of %d training clips have phone timing", add_timing(train, args.timing), len(train))
     if args.overfit:
         train = dev = sorted(train, key=lambda r: r["frames"])[:args.overfit]
     phones = sum(len(r["phonemes"]) for r in dev)
-    model = FaceLipPhones(view=args.view, outputs=args.outputs).cuda().train()
+    model = FaceLipPhones(view=args.view, outputs=args.outputs, timing=bool(args.timing)).cuda().train()
     LOGGER.info("%d training clips (%.1f h), %d dev clips, %.1fM parameters", len(train),
                 sum(r["frames"] for r in train) / 90000, len(dev), sum(p.numel() for p in model.parameters()) / 1e6)
     decay = [p for p in model.parameters() if p.ndim > 1]
@@ -255,21 +289,24 @@ def main() -> None:
             if number or args.init:
                 rng.shuffle(plan)
             losses, seen, clock = [], 0, time.monotonic()
-            for video, lengths, targets, sizes, _ in DataLoader(Clips(train, args.crops, not args.overfit, transforms), num_workers=args.workers,
+            for video, lengths, targets, sizes, _, timing in DataLoader(Clips(train, args.crops, not args.overfit, transforms), num_workers=args.workers,
                                                                 batch_sampler=plan, collate_fn=collate, pin_memory=True):
                 progress = min(1.0, step / total)
                 for group in optimizer.param_groups:
                     group["lr"] = args.lr * min(1, (step + 1) / args.warmup) * (0.02 + 0.49 * (1 + math.cos(math.pi * progress)))
                 shown = choose[torch.multinomial(torch.tensor([0.5, 0.25, 0.25][:len(inputs)]), len(video), replacement=True)].cuda()
                 with torch.autocast("cuda", dtype=torch.bfloat16):
-                    out = model(video.cuda(non_blocking=True), lengths.cuda(), shown)
+                    out = model(video.cuda(non_blocking=True), lengths.cuda(), shown, bool(args.timing))
+                out, timed = out if args.timing else (out, None)
                 loss = nn.functional.ctc_loss(out.transpose(0, 1), targets.cuda(), lengths * args.outputs, sizes, zero_infinity=True)
+                losses.append(loss.detach())
+                if args.timing and (timing >= 0).any():
+                    loss = loss + nn.functional.cross_entropy(timed.flatten(0, 1), timing.cuda().flatten())
                 optimizer.zero_grad(set_to_none=True)
                 loss.backward()
                 nn.utils.clip_grad_norm_(model.parameters(), 5.0)
                 optimizer.step()
                 step += 1
-                losses.append(loss.detach())
                 seen += int(lengths.sum())
                 if step % 200 == 0:
                     LOGGER.info("pass %d step %d/%d loss %.3f, %.0f frames/s", number + 1, step, total,
