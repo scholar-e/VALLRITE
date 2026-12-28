@@ -1620,3 +1620,17 @@ talks says whether two outputs help. If neither is at or below 59%, this design 
 - Missing timing is therefore not the main limit. On 400 dev clips: 33.5% substitutions, 31.6% deletions, 1.0% insertions (without
   timing 34.0 / 31.4 / 1.1); both write about 0.7 phones per true phone. Deletions did not fall.
 - Not separated: too few training passes, too small a model, or a poor starting point. All three small runs had 10 passes over 28.6 h.
+
+### Our reader from an encoder pretrained without transcripts: declared before running, 2026-12-28
+
+- Start: BRAVEn Large, video encoder after self-supervised pretraining only (LRS3 + VoxCeleb2 + AVSpeech video, no transcripts;
+  MIT, github.com/ahaliassos/raven). Not Auto-AVSR: it was trained on the transcripts of our dev talks, and there is no labelled
+  face video here that it has not seen (LRS3 test is mouth crops only). BRAVEn's encoder may have seen the dev talks' video, not their
+  words, so dev is slightly easier than new video. Weights load strictly; the port was not compared with the authors' code.
+- Model (`PretrainedPhones`): the mouth, cut from the aligned face, through that encoder; with `--view both` our own face branch
+  (from `face-alone-20261226`) is added to the encoder's input through a layer that starts at zero; new phone CTC output.
+  Everything trains, lower layers slower (factor 0.75 per layer), whole layers dropped at up to 0.2 (RAVEn's published settings).
+- Pilot: mouth only, 28.6 h, 3 passes at peak rates 3e-4, 1e-3 and 2e-3; lowest dev PER picks the rate.
+- Test: mouth against mouth + face, 28.6 h, 10 passes, same rate and seed. Last pass, dev PER, 95% CI from resampling talks.
+- Then both on all 283 h. The model with the face is the one carried on, as the project aims at, unless its CI against mouth only
+  lies wholly above zero. For scale: from scratch 60.39% (28.6 h), 59.55% (283 h). One seed each.

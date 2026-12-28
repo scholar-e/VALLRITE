@@ -6,6 +6,9 @@ three. With one-stream crops (face_lip_crops.py --aligned-faces) the stream take
 two-stream run starts it as a trained lip reader; --view picks the face, the mouth cut out of it, or both. --windows adds training clips cropped from
 the videos as they are read (face_windows.py). --timing adds a second loss: which phone, or silence, each frame shows. Dev clips come from talks that are never trained on. Reports greedy phone error rate (PER) per input.
 
+--encoder starts from a lip encoder pretrained on video without transcripts (BRAVEn): the mouth goes through it and, with
+--view both, our own face branch (--init, a face-only run) is added through a layer that starts at zero.
+
 Resumable: OUTPUT/last.pt; a PAUSE file in OUTPUT stops the run after saving. The first pass goes from short clips to
 long ones, since CTC from scratch does not start on long clips.
 """
@@ -30,6 +33,7 @@ from VisualPhoneme.evaluate_autoavsr_ctc import edit_counts
 from VisualPhoneme.face_windows import crop_faces, read_frames
 from VisualPhoneme.finetune_autoavsr_encoder import prepare_frames
 from VisualPhoneme.model import AutoAvsrVisualFrontend
+from VisualPhoneme.raven_encoder import RavenEncoder
 from VisualPhoneme.thermal import ThermalGuard
 from VisualPhoneme.train_autoavsr_phone_head import greedy_phones
 
@@ -94,6 +98,55 @@ class FaceLipPhones(nn.Module):
         x = self.norm(x)
         phones = self.phones(x).float().unflatten(-1, (self.outputs, -1)).flatten(1, 2).log_softmax(-1)
         return (phones, self.timing(x).float()) if with_timing else phones
+
+
+class PretrainedPhones(nn.Module):
+    """Phones from a pretrained BRAVEn video encoder reading the mouth, with our face branch added to its input."""
+
+    def __init__(self, encoder: Path, view: str, face: Path | None = None, outputs: int = 1, drop: float = 0.2):
+        super().__init__()
+        state = torch.load(encoder, map_location="cpu", weights_only=True)
+        width, depth = len(state["after_norm.weight"]), 1 + max(int(k.split(".")[1]) for k in state if k.startswith("encoders."))
+        self.encoder = RavenEncoder(width, len(state["encoders.0.self_attn.pos_bias_u"]),
+                                    len(state["encoders.0.feed_forward.w_1.weight"]), depth, True)
+        self.encoder.load_state_dict(state)
+        self.outputs, self.drop, self.face = outputs, drop, None
+        if view == "both":
+            self.face, self.join = AutoAvsrVisualFrontend(), nn.Linear(512, width)
+            nn.init.zeros_(self.join.weight), nn.init.zeros_(self.join.bias)
+            weights = torch.load(face, map_location="cpu", weights_only=True)["model"]
+            start = "frontends.1."
+            self.face.load_state_dict({k.removeprefix(start): v for k, v in weights.items() if k.startswith(start)})
+        self.phones = nn.Linear(width, outputs * (len(PHONEMES) + 1))
+
+    def train(self, mode: bool = True):
+        super().train(mode)
+        for module in self.modules():  # padded batches: keep the pretrained running statistics
+            if isinstance(module, nn.modules.batchnorm._BatchNorm):
+                module.eval()
+        return self
+
+    def rate(self, name: str, decay: float) -> float:
+        """Share of the learning rate: less for the encoder's lower layers, all of it for our own parts."""
+        if not name.startswith("encoder.") or name.startswith("encoder.after_norm"):
+            return 1.0
+        layer = int(name.split(".")[2]) + 1 if name.startswith("encoder.encoders.") else 0
+        return decay ** (len(self.encoder.encoders) + 1 - layer)
+
+    def forward(self, video: torch.Tensor, lengths: torch.Tensor, shown: torch.Tensor, with_timing: bool = False) -> torch.Tensor:
+        valid = torch.arange(video.shape[2], device=video.device)[None] < lengths[:, None]
+        video = video[:, -1] * valid[:, :, None, None, None]
+        x = self.encoder.embed[0](self.encoder.frontend(video[MOUTH]))
+        if self.face is not None:
+            x = x + self.join(self.face(video))
+        x, positions = self.encoder.embed[1](x)
+        for number, layer in enumerate(self.encoder.encoders, 1):
+            y = layer(x, positions, valid)
+            if self.training:  # drop whole layers per clip, the upper ones more often
+                keep = 1 - self.drop * number / len(self.encoder.encoders)
+                y = x + (y - x) * (torch.rand(len(x), 1, 1, device=x.device) < keep) / keep
+            x = y
+        return self.phones(self.encoder.after_norm(x)).float().unflatten(-1, (self.outputs, -1)).flatten(1, 2).log_softmax(-1)
 
 
 def frame_phones(points: list, frames: int, reach: float = 0.1) -> np.ndarray:
@@ -235,6 +288,8 @@ def main() -> None:
     parser.add_argument("--overfit", type=int, help="wiring check: train and score on this many clips, no augmentation")
     parser.add_argument("--view", choices=VIEWS, help="needed for one-stream crops")
     parser.add_argument("--init", type=Path, help="start from the weights of this last.pt")
+    parser.add_argument("--encoder", type=Path, help="pretrained BRAVEn video encoder to start from")
+    parser.add_argument("--layer-decay", type=float, default=0.75, help="with --encoder: learning rate factor per layer down")
     parser.add_argument("--seed", type=int, default=0)
     args = parser.parse_args()
     args.output.mkdir(parents=True, exist_ok=True)
@@ -256,12 +311,19 @@ def main() -> None:
     if args.overfit:
         train = dev = sorted(train, key=lambda r: r["frames"])[:args.overfit]
     phones = sum(len(r["phonemes"]) for r in dev)
-    model = FaceLipPhones(view=args.view, outputs=args.outputs, timing=bool(args.timing)).cuda().train()
+    if args.encoder:
+        assert args.view in ("mouth", "both") and not args.timing
+        model = PretrainedPhones(args.encoder, args.view, args.init, args.outputs).cuda().train()
+    else:
+        model = FaceLipPhones(view=args.view, outputs=args.outputs, timing=bool(args.timing)).cuda().train()
     LOGGER.info("%d training clips (%.1f h), %d dev clips, %.1fM parameters", len(train),
                 sum(r["frames"] for r in train) / 90000, len(dev), sum(p.numel() for p in model.parameters()) / 1e6)
-    decay = [p for p in model.parameters() if p.ndim > 1]
-    optimizer = torch.optim.AdamW([{"params": decay, "weight_decay": 0.03},
-                                   {"params": [p for p in model.parameters() if p.ndim <= 1], "weight_decay": 0.0}],
+    groups = {}
+    for name, p in model.named_parameters():
+        key = (0.03 if p.ndim > 1 else 0.0, model.rate(name, args.layer_decay) if args.encoder else 1.0)
+        groups.setdefault(key, []).append(p)
+    optimizer = torch.optim.AdamW([{"params": g, "weight_decay": decay, "share": share} for (decay, share), g in
+                                   sorted(groups.items(), key=lambda item: -item[0][0])],
                                   lr=args.lr, betas=(0.9, 0.98), fused=True)
     per_pass = len(batches(train, args.frames, random.Random(0)))
     total, first, step, started, last = args.passes * per_pass, 0, 0, time.monotonic(), args.output / "last.pt"
@@ -271,14 +333,14 @@ def main() -> None:
         optimizer.load_state_dict(state["optimizer"])
         first, step = state["passes"], state["step"]
         LOGGER.info("resumed after %d passes", first)
-    elif args.init:
+    elif args.init and not args.encoder:
         model.load_start(args.init)
         if args.view == "both":
             model.share_second()
     assert len(np.load(args.crops / dev[0]["crops"], mmap_mode="r")) == (1 if args.view else 2)
     inputs = {args.view: VIEWS[args.view]} if args.view else INPUTS
     report = lambda scores: ", ".join(f"{name} {100 * sum(e) / phones:.2f}%" for name, e in scores.items())
-    if args.init and not step:
+    if args.init and not args.encoder and not step:
         LOGGER.info("before training: dev PER %s", report(evaluate(model, dev, args.crops, args.frames, inputs)))
     choose = torch.tensor(list(inputs.values())).bool()
     stop = False
@@ -293,7 +355,7 @@ def main() -> None:
                                                                 batch_sampler=plan, collate_fn=collate, pin_memory=True):
                 progress = min(1.0, step / total)
                 for group in optimizer.param_groups:
-                    group["lr"] = args.lr * min(1, (step + 1) / args.warmup) * (0.02 + 0.49 * (1 + math.cos(math.pi * progress)))
+                    group["lr"] = args.lr * group.get("share", 1.0) * min(1, (step + 1) / args.warmup) * (0.02 + 0.49 * (1 + math.cos(math.pi * progress)))
                 shown = choose[torch.multinomial(torch.tensor([0.5, 0.25, 0.25][:len(inputs)]), len(video), replacement=True)].cuda()
                 with torch.autocast("cuda", dtype=torch.bfloat16):
                     out = model(video.cuda(non_blocking=True), lengths.cuda(), shown, bool(args.timing))
