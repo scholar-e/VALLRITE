@@ -1605,3 +1605,18 @@ talks says whether two outputs help. If neither is at or below 59%, this design 
   that is not used for reading (`train_face_lip.py --timing`). Before training the phone output is unchanged.
 - Reading, last pass, dev PER against 61.47%, 95% CI from resampling talks: at or below 58.5% the timing clearly helps and the
   same labels are worth making for the large set (LRS3 supplies its word times). Above it, no more training from scratch this way.
+
+### Phone timing: 60.39%, above the declared 58.5%, 2026-12-28
+
+| Last pass, 1,549 dev clips | Dev PER (95% CI) | 800 trainval training clips |
+|---|---|---|
+| small run, no timing | 61.47% (60.42-62.54) | 54.84% |
+| the same with timing | 60.39% (59.20-61.58) | 53.61% |
+
+- Timing minus none: -1.08 (-1.39 to -0.76), a small real gain from one seed each. By the declared rule: no more training from
+  scratch this way, and no timing labels for the large set.
+- The frame layer does learn: on 362 labelled dev clips it names the phone of a voiced frame 33.1% of the time (top 3 61.0%,
+  top 5 74.5%; always the commonest phone 8.5%), against 36.0% on training clips.
+- Missing timing is therefore not the main limit. On 400 dev clips: 33.5% substitutions, 31.6% deletions, 1.0% insertions (without
+  timing 34.0 / 31.4 / 1.1); both write about 0.7 phones per true phone. Deletions did not fall.
+- Not separated: too few training passes, too small a model, or a poor starting point. All three small runs had 10 passes over 28.6 h.
