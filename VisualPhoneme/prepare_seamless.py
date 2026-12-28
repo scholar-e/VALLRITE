@@ -18,6 +18,9 @@ Steps per participant file, read straight from the tar:
 
 Writes ``<output>/crops/<participant file>/<n>.npy`` and a manifest
 ``<output>/manifest.jsonl`` compatible with ``cache_autoavsr_features``.
+
+``--aligned-faces`` cuts the 144x144 aligned face of ``face_lip_crops`` instead ([1, frames, 144, 144]) and also writes
+``index.jsonl`` as ``train_face_lip`` reads it.
 """
 import argparse
 from concurrent.futures import ProcessPoolExecutor
@@ -32,6 +35,7 @@ import av
 import numpy as np
 
 from VisualPhoneme.autoavsr_crops import MEAN_FACE, crop_mouths
+from VisualPhoneme.face_lip_crops import FACE_MARGINS
 from VisualPhoneme.prepare_lrs3 import transcript_phones
 
 LOGGER = logging.getLogger(__name__)
@@ -125,13 +129,14 @@ def _process(job: tuple[str, str, str, dict]) -> list[dict]:
             continue
         try:
             patches = crop_mouths([frames[int(i)] for i in indices],
-                                  keypoints[indices][:, FACE, :2].astype(np.float64), reference)
+                                  keypoints[indices][:, FACE, :2].astype(np.float64), reference,
+                                  *([FACE_MARGINS] if options["aligned_faces"] else []))
         except ValueError as error:
             rows.append({"stem": stem, "status": "crop_failed", "error": str(error)})
             continue
         relative = Path("crops") / stem / f"{count:04d}.npy"
         (output / relative).parent.mkdir(parents=True, exist_ok=True)
-        np.save(output / relative, patches, allow_pickle=False)
+        np.save(output / relative, patches[None] if options["aligned_faces"] else patches, allow_pickle=False)
         rows.append({"stem": stem, "status": "ok", "row": {
             "clip_id": f"seamless:{options['label']}/{stem}/{count:04d}", "dataset": "SeamlessInteraction",
             "split": options["label"], "source_type": "npy-mouth", "video": str(relative),
@@ -156,13 +161,14 @@ def main() -> None:
     parser.add_argument("--pad", type=float, default=0.1, help="seconds of video kept around the words")
     parser.add_argument("--min-frames", type=int, default=25)
     parser.add_argument("--workers", type=int, default=8)
+    parser.add_argument("--aligned-faces", action="store_true")
     args = parser.parse_args()
     args.output.mkdir(parents=True, exist_ok=True)
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(filename)s:%(lineno)d %(levelname)s %(message)s",
                         handlers=[logging.FileHandler(args.output / "prepare.log"), logging.StreamHandler()],
                         force=True)
     options = {key: getattr(args, key) for key in ("label", "max_gap", "max_seconds", "min_words",
-                                                    "min_word_score", "min_mouth_confidence", "pad", "min_frames")}
+                                                    "min_word_score", "min_mouth_confidence", "pad", "min_frames", "aligned_faces")}
     jobs = []
     for tar_path in args.tars:
         with tarfile.open(tar_path) as archive:
@@ -181,6 +187,11 @@ def main() -> None:
     with (args.output / "manifest.jsonl").open("w") as handle:
         for row in manifest:
             handle.write(json.dumps(row) + "\n")
+    if args.aligned_faces:
+        with (args.output / "index.jsonl").open("w") as handle:
+            for row in manifest:
+                handle.write(json.dumps({"clip_id": row["clip_id"], "talk": row["session"], "crops": row["video"], "split": "dev"}
+                                        | {key: row[key] for key in ("frames", "phonemes", "transcript")}) + "\n")
     seconds = sum(row["frames"] for row in manifest) / TARGET_FPS
     summary = {"files": len(jobs), "utterances": len(manifest), "hours": seconds / 3600,
                "words": sum(len(row["transcript"].split()) for row in manifest), "statuses": statuses,

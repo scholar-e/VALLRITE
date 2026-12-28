@@ -1634,3 +1634,17 @@ talks says whether two outputs help. If neither is at or below 59%, this design 
 - Test: mouth against mouth + face, 28.6 h, 10 passes, same rate and seed. Last pass, dev PER, 95% CI from resampling talks.
 - Then both on all 283 h. The model with the face is the one carried on, as the project aims at, unless its CI against mouth only
   lies wholly above zero. For scale: from scratch 60.39% (28.6 h), 59.55% (283 h). One seed each.
+
+### Rate pilot, and a warning about our dev talks, 2026-12-28
+
+Mouth only, 28.6 h, 3 passes, dev PER: **13.86%** at 3e-4, 15.65% at 1e-3, 100% at 2e-3 (never left blanks). 3e-4 is used.
+That is far below the 25.7% of the phone head on Auto-AVSR on LRS3 test, after three passes over 28.6 h, so it is not believed:
+BRAVEn was pretrained on LRS3 video together with its audio, our dev talks included, and may remember what was said. "Slightly
+easier" in the declaration above was too weak. Dev PER of these models is not comparable with the from-scratch runs.
+
+Check on clips it has not seen, declared before running (`evaluate_face_lip.py`), with `enc-mouth-20261228` (10 passes, last):
+- Seamless Interaction batch 0001, aligned faces (being cut again from the public videos; automatic transcripts), beside the
+  phone head on Auto-AVSR (`autoavsr-phone-C-pretrainall`), which has not seen them either. 95% CI from resampling sessions.
+- LRS3 test, one read, mouth crops, same two models. BRAVEn's authors do not say that test video was in the pretraining.
+- From here on mouth against mouth + face is read on Seamless; dev is only reported. The rule for carrying the face on stands,
+  applied to the Seamless difference. Seamless batch 0001 is a development set, nothing is trained on it.

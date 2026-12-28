@@ -206,6 +206,10 @@ class Clips(Dataset):
                                 self.transforms[row["window"]:row["window"] + row["frames"]])[None]
         else:
             frames = np.load(self.root / row["crops"], allow_pickle=False)
+        return self.item(frames, row, index)
+
+    def item(self, frames: np.ndarray, row: dict, index: int):
+        """uint8 [streams, time, size, size] -> what ``collate`` takes."""
         streams = []
         if self.augment:
             self.rng = self.rng or random.Random(torch.initial_seed())
