@@ -1663,3 +1663,15 @@ Check on clips it has not seen, declared before running (`evaluate_face_lip.py`)
 - Ours was trained with 28.6 h of transcripts; Auto-AVSR with 3,448 h (many machine-made) and its phone head with about 300 h.
 - Worse on conversation: TED talks are all it was trained to read. Next, besides the large LRS3 runs: Seamless batches other
   than 0001 as training data, leaving out every participant and session of batch 0001.
+
+### Mouth + face, first try stopped: the face drowned the mouth, 2026-12-28
+
+`enc-both-20261228` stood at 61.48% dev PER after 7 of 10 passes (mouth only 13.77% there) and was stopped, with the large runs that would have
+copied it. BRAVEn's encoder takes very small inputs (rms 0.001 after its input layer); the face layer, though started at zero,
+had grown to rms 0.027, 27 times the mouth. It says nothing about the face as such.
+
+Second try, declared before running: the face is added at scale 0.001, and both models start from the trained mouth-only reader
+(`--reader checkpoints/enc-mouth-20261228`), so the face joins a model that already reads. 28.6 h, 4 more passes, peak rate 3e-4,
+same seed: `enc2-mouth` and `enc2-both`. Read once on all 5,070 Seamless clips of batch 0001, difference with 95% CI
+from resampling sessions. Then 10 passes over all 283 h from the same reader: the face model first, unless its CI lies wholly
+above zero (then mouth only first), then the other one.

@@ -102,6 +102,7 @@ class FaceLipPhones(nn.Module):
 
 class PretrainedPhones(nn.Module):
     """Phones from a pretrained BRAVEn video encoder reading the mouth, with our face branch added to its input."""
+    FACE_SCALE = 1e-3  # size (rms) of the mouth's input to the encoder; at scale 1 the face drowned the mouth
 
     def __init__(self, encoder: Path, view: str, face: Path | None = None, outputs: int = 1, drop: float = 0.2):
         super().__init__()
@@ -138,7 +139,7 @@ class PretrainedPhones(nn.Module):
         video = video[:, -1] * valid[:, :, None, None, None]
         x = self.encoder.embed[0](self.encoder.frontend(video[MOUTH]))
         if self.face is not None:
-            x = x + self.join(self.face(video))
+            x = x + self.FACE_SCALE * self.join(self.face(video))
         x, positions = self.encoder.embed[1](x)
         for number, layer in enumerate(self.encoder.encoders, 1):
             y = layer(x, positions, valid)
@@ -274,7 +275,7 @@ def evaluate(model: FaceLipPhones, rows: list[dict], root: Path, frames: int, in
 
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--crops", type=Path, default=Path("datasets/lrs3/face-lip-crops"))
+    parser.add_argument("--crops", type=Path, default=Path("datasets/lrs3/aligned-face-crops"))
     parser.add_argument("--windows", type=Path, help="face_windows.py output: more training clips")
     parser.add_argument("--manifest", type=Path, default=Path("datasets/lrs3/manifests/fan/pretrain-segments-all.jsonl"),
                         help="the manifest --windows was made from")
@@ -293,6 +294,7 @@ def main() -> None:
     parser.add_argument("--view", choices=VIEWS, help="needed for one-stream crops")
     parser.add_argument("--init", type=Path, help="start from the weights of this last.pt")
     parser.add_argument("--encoder", type=Path, help="pretrained BRAVEn video encoder to start from")
+    parser.add_argument("--reader", type=Path, help="with --encoder: start from this mouth-only run's last.pt instead")
     parser.add_argument("--layer-decay", type=float, default=0.75, help="with --encoder: learning rate factor per layer down")
     parser.add_argument("--seed", type=int, default=0)
     args = parser.parse_args()
@@ -317,7 +319,12 @@ def main() -> None:
     phones = sum(len(r["phonemes"]) for r in dev)
     if args.encoder:
         assert args.view in ("mouth", "both") and not args.timing
-        model = PretrainedPhones(args.encoder, args.view, args.init, args.outputs).cuda().train()
+        model = PretrainedPhones(args.encoder, args.view, args.init, args.outputs)
+        if args.reader:
+            weights = torch.load(args.reader, map_location="cpu", weights_only=True)["model"]
+            missing, unexpected = model.load_state_dict(weights, strict=False)
+            assert not unexpected and all(k.startswith(("face.", "join.")) for k in missing)
+        model = model.cuda().train()
     else:
         model = FaceLipPhones(view=args.view, outputs=args.outputs, timing=bool(args.timing)).cuda().train()
     LOGGER.info("%d training clips (%.1f h), %d dev clips, %.1fM parameters", len(train),
@@ -344,7 +351,7 @@ def main() -> None:
     assert len(np.load(args.crops / dev[0]["crops"], mmap_mode="r")) == (1 if args.view else 2)
     inputs = {args.view: VIEWS[args.view]} if args.view else INPUTS
     report = lambda scores: ", ".join(f"{name} {100 * sum(e) / phones:.2f}%" for name, e in scores.items())
-    if args.init and not args.encoder and not step:
+    if (args.reader or args.init and not args.encoder) and not step:
         LOGGER.info("before training: dev PER %s", report(evaluate(model, dev, args.crops, args.frames, inputs)))
     choose = torch.tensor(list(inputs.values())).bool()
     stop = False
