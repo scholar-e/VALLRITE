@@ -1675,3 +1675,23 @@ Second try, declared before running: the face is added at scale 0.001, and both 
 same seed: `enc2-mouth` and `enc2-both`. Read once on all 5,070 Seamless clips of batch 0001, difference with 95% CI
 from resampling sessions. Then 10 passes over all 283 h from the same reader: the face model first, unless its CI lies wholly
 above zero (then mouth only first), then the other one.
+
+### The face helps a little once it is added at the right scale, 2026-12-28
+
+Four more passes over 28.6 h from the trained mouth-only reader; all 5,070 Seamless clips, 18 sessions, one read:
+
+| | Greedy PER (95% CI) | minus mouth only |
+|---|---|---|
+| mouth only | 39.04% (36.83-41.22) | |
+| mouth + face | 38.71% (36.52-40.91) | **-0.34** (-0.58 to -0.10) |
+| phone head on Auto-AVSR | 36.38% (33.97-38.64) | -2.66 (-3.19 to -2.10) |
+
+Small, one seed, few sessions, so a wide guess at how it holds elsewhere. Dev, which these models remember, does not show it (13.75 / 13.76%).
+The face model goes first on 283 h, as declared.
+
+Declared next, to run after the two large runs:
+- **Conversation as training data**: `enc2-both-large` goes on for 4 passes, peak rate 3e-4, over the 283 h plus Seamless batches 0000 and
+  0002-0006 (about 19 h, listed four times so that they are about a fifth of the clips), every participant and session of batch 0001 left
+  out. Read on batch 0001 against `enc2-both-large`: worth keeping if the CI lies below zero.
+- **From scratch, long**: our own face-only model (`face-decay-out1-20261227`, 59.55% dev PER; no pretrained part) on 283 h for up to
+  75 passes, as published from-scratch recipes use, for the rest of the free days. Read at the end on dev and on batch 0001.
