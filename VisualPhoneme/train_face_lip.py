@@ -41,19 +41,27 @@ MOUTH = (..., slice(44, 132), slice(22, 110))  # the centre 88x88 of the mouth c
 
 class FaceLipPhones(nn.Module):
     def __init__(self, width: int = 384, layers: int = 8, heads: int = 6, dropout: float = 0.1,
-                 view: str | None = None):
+                 view: str | None = None, outputs: int = 1):
         super().__init__()
-        self.view = view
+        self.view, self.outputs = view, outputs
         self.frontends = nn.ModuleList(AutoAvsrVisualFrontend() for _ in range(2))  # face, lip
         self.project = nn.ModuleList(nn.Sequential(nn.Linear(512, width), nn.LayerNorm(width)) for _ in range(2))
         self.missing = nn.Parameter(torch.zeros(2, width))
         self.join = nn.Linear(2 * width, width)
         self.positions, self.dropout = RelPositionalEncoding(width), nn.Dropout(dropout)
         self.layers = nn.ModuleList(ConformerLayer(width, heads, 4 * width, 31, dropout) for _ in range(layers))
-        self.norm, self.phones = nn.LayerNorm(width), nn.Linear(width, len(PHONEMES) + 1)
+        self.norm, self.phones = nn.LayerNorm(width), nn.Linear(width, outputs * (len(PHONEMES) + 1))
 
     def branch(self, i: int, video: torch.Tensor, shown: torch.Tensor) -> torch.Tensor:
         return torch.where(shown[:, i, None, None], self.project[i](self.frontends[i](video)), self.missing[i])
+
+    def load_start(self, path: Path) -> None:
+        """Weights of another run; if it had one output per frame, each of ours starts as a copy (same greedy phones)."""
+        weights = torch.load(path, map_location="cpu", weights_only=True)["model"]
+        for name in ("phones.weight", "phones.bias"):
+            copies = len(self.get_parameter(name)) // len(weights[name])
+            weights[name] = torch.cat([weights[name]] * copies)
+        self.load_state_dict(weights)
 
     @torch.no_grad()
     def share_second(self) -> None:
@@ -65,7 +73,7 @@ class FaceLipPhones(nn.Module):
         self.join.weight[:] = self.join.weight[:, half:].repeat(1, 2) / 2
 
     def forward(self, video: torch.Tensor, lengths: torch.Tensor, shown: torch.Tensor) -> torch.Tensor:
-        """video [batch, 2 or 1 (the second branch's), time, 1, size, size], shown [batch, 2] bool -> phone log probabilities [batch, time, 40]"""
+        """video [batch, 2 or 1 (the second branch's), time, 1, size, size], shown [batch, 2] bool -> phone log probabilities [batch, outputs * time, 40]"""
         valid = torch.arange(video.shape[2], device=video.device)[None] < lengths[:, None]
         video = video * valid[:, None, :, None, None, None]
         first, second = video[:, 0], video[:, -1]
@@ -80,7 +88,7 @@ class FaceLipPhones(nn.Module):
         x = self.dropout(x)
         for layer in self.layers:
             x = layer(x, positions, valid)
-        return self.phones(self.norm(x)).float().log_softmax(-1)
+        return self.phones(self.norm(x)).float().unflatten(-1, (self.outputs, -1)).flatten(1, 2).log_softmax(-1)
 
 
 def window_rows(folder: Path, manifest: Path) -> tuple[list[dict], np.ndarray]:
@@ -171,7 +179,7 @@ def evaluate(model: FaceLipPhones, rows: list[dict], root: Path, frames: int, in
                 out = model(video, lengths, shown).cpu()
             for slot, i in enumerate(indices):
                 reference = [PHONE_TO_ID[p] for p in rows[i]["phonemes"]]
-                edits[name][i] = sum(edit_counts(reference, greedy_phones(out[slot, :int(lengths[slot])])))
+                edits[name][i] = sum(edit_counts(reference, greedy_phones(out[slot, :int(lengths[slot]) * model.outputs])))
     model.train()
     return edits
 
@@ -184,6 +192,7 @@ def main() -> None:
                         help="the manifest --windows was made from")
     parser.add_argument("--output", type=Path, required=True)
     parser.add_argument("--passes", type=int, default=30)
+    parser.add_argument("--outputs", type=int, default=1, help="phone outputs per video frame")
     parser.add_argument("--pause-after", type=int, help="stop and save after this pass; run again without it to go on")
     parser.add_argument("--workers", type=int, default=4)
     parser.add_argument("--max-minutes", type=float, required=True, help="stop and save after this long (resumable)")
@@ -213,7 +222,7 @@ def main() -> None:
     if args.overfit:
         train = dev = sorted(train, key=lambda r: r["frames"])[:args.overfit]
     phones = sum(len(r["phonemes"]) for r in dev)
-    model = FaceLipPhones(view=args.view).cuda().train()
+    model = FaceLipPhones(view=args.view, outputs=args.outputs).cuda().train()
     LOGGER.info("%d training clips (%.1f h), %d dev clips, %.1fM parameters", len(train),
                 sum(r["frames"] for r in train) / 90000, len(dev), sum(p.numel() for p in model.parameters()) / 1e6)
     decay = [p for p in model.parameters() if p.ndim > 1]
@@ -229,7 +238,7 @@ def main() -> None:
         first, step = state["passes"], state["step"]
         LOGGER.info("resumed after %d passes", first)
     elif args.init:
-        model.load_state_dict(torch.load(args.init, map_location="cpu", weights_only=True)["model"])
+        model.load_start(args.init)
         if args.view == "both":
             model.share_second()
     assert len(np.load(args.crops / dev[0]["crops"], mmap_mode="r")) == (1 if args.view else 2)
@@ -254,7 +263,7 @@ def main() -> None:
                 shown = choose[torch.multinomial(torch.tensor([0.5, 0.25, 0.25][:len(inputs)]), len(video), replacement=True)].cuda()
                 with torch.autocast("cuda", dtype=torch.bfloat16):
                     out = model(video.cuda(non_blocking=True), lengths.cuda(), shown)
-                loss = nn.functional.ctc_loss(out.transpose(0, 1), targets.cuda(), lengths, sizes, zero_infinity=True)
+                loss = nn.functional.ctc_loss(out.transpose(0, 1), targets.cuda(), lengths * args.outputs, sizes, zero_infinity=True)
                 optimizer.zero_grad(set_to_none=True)
                 loss.backward()
                 nn.utils.clip_grad_norm_(model.parameters(), 5.0)

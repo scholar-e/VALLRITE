@@ -1572,3 +1572,11 @@ Dev PER 61.47% before, 64.67% after pass 1, 63.22% after pass 2, so the run was 
   limits it at this stage. The new clips are harder (66.0% for the small model too).
 - Possible limit, not tested: about 0.45 phones per video frame (over 0.6 in 8% of clips) leaves CTC little room at one output per frame. Our phone
   heads on the Auto-AVSR encoder use two outputs per frame.
+
+### Fair check of the large run, and two outputs per frame: declared before running, 2026-12-27
+
+Two runs, one pass each over the same 283 h, both from the large run's pass 2 (63.22%), same seed and batches, with the learning
+rate warmed up and then brought all the way down within the pass: (A) unchanged, one output per frame; (B) `--outputs 2`, each
+output starting as a copy of the old one, so it starts with the same greedy phones (checked on 8 clips).
+Reading at the end of the pass, dev PER: A at or below 59% passes the fair check. B minus A with a 95% CI from resampling
+talks says whether two outputs help. If neither is at or below 59%, this design is not scaled further. One seed each.
