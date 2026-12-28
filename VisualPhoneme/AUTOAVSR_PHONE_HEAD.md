@@ -1648,3 +1648,18 @@ Check on clips it has not seen, declared before running (`evaluate_face_lip.py`)
 - LRS3 test, one read, mouth crops, same two models. BRAVEn's authors do not say that test video was in the pretraining.
 - From here on mouth against mouth + face is read on Seamless; dev is only reported. The rule for carrying the face on stands,
   applied to the Seamless difference. Seamless batch 0001 is a development set, nothing is trained on it.
+
+### Our reader from a transcript-free encoder on clips it has not seen, 2026-12-28
+
+`enc-mouth-20261228`: mouth only, 28.6 h, 10 passes, last pass. Dev PER 13.51%, but on unseen clips:
+
+| Greedy PER (95% CI) | phone head on Auto-AVSR | ours | ours minus Auto-AVSR's |
+|---|---|---|---|
+| LRS3 test, 1,321 clips (one read) | 25.23% (23.97-26.50) | **22.78%** (21.57-24.00) | -2.46 (-3.20 to -1.74) |
+| Seamless, 1,463 clips cut so far, 17 sessions | 37.04% (34.14-40.25) | 39.74% (37.17-42.69) | +2.71 (+1.82 to +3.47) |
+
+- Our dev talks are indeed remembered (13.5% there, 22.8% on LRS3 test) and are not a fair measure for these models.
+- The evaluator repeats the recorded 25.71% of the Auto-AVSR head on test-select as 25.70%.
+- Ours was trained with 28.6 h of transcripts; Auto-AVSR with 3,448 h (many machine-made) and its phone head with about 300 h.
+- Worse on conversation: TED talks are all it was trained to read. Next, besides the large LRS3 runs: Seamless batches other
+  than 0001 as training data, leaving out every participant and session of batch 0001.
