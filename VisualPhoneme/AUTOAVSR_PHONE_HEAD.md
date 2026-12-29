@@ -1695,3 +1695,20 @@ Declared next, to run after the two large runs:
   out. Read on batch 0001 against `enc2-both-large`: worth keeping if the CI lies below zero.
 - **From scratch, long**: our own face-only model (`face-decay-out1-20261227`, 59.55% dev PER; no pretrained part) on 283 h for up to
   75 passes, as published from-scratch recipes use, for the rest of the free days. Read at the end on dev and on batch 0001.
+
+### Ten times the LRS3 video: no clear gain on conversation, 2026-12-29
+
+`enc2-mouth-large` and `enc2-both-large`: 10 more passes over 283 h from the same mouth-only reader. All 5,070 Seamless clips,
+18 sessions, one read:
+
+| | Greedy PER (95% CI) | minus the same model on 28.6 h |
+|---|---|---|
+| mouth only, 283 h | 38.64% (36.45-40.70) | -0.40 (-0.80 to +0.04) |
+| mouth + face, 283 h | 38.57% (36.35-40.76) | -0.14 (-0.52 to +0.26) |
+| phone head on Auto-AVSR | 36.38% (33.97-38.64) | |
+
+- Mouth + face minus mouth only: -0.08 (-0.33 to +0.21). The -0.34 seen on 28.6 h did not repeat, so the face is not shown to help.
+- Mouth + face minus the Auto-AVSR head: +2.19 (+1.74 to +2.66).
+- The 283 h minus 28.6 h column was not declared beforehand; it comes from the saved edits of the two declared reads.
+- One seed each. Dev PER, on remembered talks, ended at 14.13% (both) and 14.17% (mouth), from 13.51% at the start.
+- `enc3-both-seamless-20261229` (conversation added) started at 09:30 as declared.
