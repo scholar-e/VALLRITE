@@ -1765,3 +1765,16 @@ adapted to our reader) and its ranker. All 5,070 clips of batch 0001, one read, 
 Measure that decides: word error rate of the ranker's choice, ours minus the head's; better only if the CI lies below zero. Also printed: the
 top path alone, best of five, and Auto-AVSR's own word output (2026-12-16 beam; no conversation in its training), which is the honest word baseline.
 Transcripts are automatic. Not comparable with the 17.55% of the full system on LRS3.
+
+Result, 2026-12-29 (`checkpoints/words-conversation-20261229`; 5,070 clips, 35,648 words, 18 sessions, one read):
+
+| Word error rate (95% CI) | ranker's choice of 5 | top path alone | best of 5 |
+|---|---|---|---|
+| ours + 9B | **41.21%** (38.31-43.88) | 42.68% | 36.49% |
+| Auto-AVSR head with Seamless + 9B | 45.55% (42.23-48.63) | 47.84% | 40.39% |
+| Auto-AVSR's own words, no Seamless | 40.90% (37.75-44.01) | | |
+
+- Declared rule met: ours minus the head's -4.34 (-4.96 to -3.65). The phone gain carries over to words through the same 9B.
+- **Tie with Auto-AVSR's own word output**: +0.31 (-0.77 to +1.32), and that one never trained on conversation while ours did.
+- 4.7 points lie between the chosen and the best of our five sentences. The 9B LoRA was trained on LRS3 text and another reader's errors.
+- `face-scratch-long-seamless-20261229` resumed at 21:48 after pass 1.
