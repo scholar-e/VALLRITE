@@ -1712,3 +1712,31 @@ Declared next, to run after the two large runs:
 - The 283 h minus 28.6 h column was not declared beforehand; it comes from the saved edits of the two declared reads.
 - One seed each. Dev PER, on remembered talks, ended at 14.13% (both) and 14.17% (mouth), from 13.51% at the start.
 - `enc3-both-seamless-20261229` (conversation added) started at 09:30 as declared.
+
+### Conversation video: 38.57% to 28.80% on unseen conversation, 2026-12-29
+
+`enc3-both-seamless-20261229`: `enc2-both-large` trained 4 more passes on the 283 h plus 18.3 h of Seamless (29,185 clips, listed four times).
+All 5,070 clips of batch 0001, one read as declared:
+
+| | Greedy PER (95% CI) | minus `enc2-both-large` |
+|---|---|---|
+| before, `enc2-both-large` | 38.57% (36.35-40.76) | |
+| after, `enc3-both-seamless` | **28.80%** (26.60-30.92) | **-9.77** (-10.45 to -9.15) |
+| phone head on Auto-AVSR, no Seamless | 36.38% (33.97-38.64) | -2.19 (-2.66 to -1.74) |
+
+- Kept. Better in all 18 sessions. No participant or session shared with the training clips.
+- The 60 conversation prompts are shared, and 247 check clips (3%) have a sentence that is also in training. Clips sharing no run of 12 phones
+  with training (3,079): 41.21% to 32.14%. So the gain is mostly not repeated text.
+- Same dataset, same studio setup, and the same automatic transcriber as the check set. It is not shown to carry over to other conversation video.
+- Part of it was four more passes; the effect of passes alone was not measured (10 passes over 283 h gave -0.14).
+- Dev PER on (remembered) TED talks went from 14.13% to 14.86%.
+- **Not yet a win over Auto-AVSR**: its phone head has no conversation in training, and in the 2026-12-05 test Seamless took such a
+  head from about 38% to 29.5%.
+
+Declared next, before running:
+- **Fair opponent**: the pretrain-all head's recipe and data (30,000 steps) plus the same 29,185 Seamless clips listed four times, on Auto-AVSR's
+  frozen encoder. Last step, not the one picked on test-select, as our model also takes its last pass. Read once on batch 0001 against
+  `enc3-both-seamless`; ours is better only if the CI lies wholly on its side. Its encoder stays frozen while ours was trained, so this compares
+  the two readers as we use them, not the two encoders. The trainer prints LRS3 test PER as for every earlier head; not used to decide.
+- **From scratch, long**, changed before any result: the TED-only run was stopped within its first pass and starts again with the same
+  Seamless clips added (75 passes, `face-scratch-long-seamless-20261229`). Read at the end on dev and on batch 0001.

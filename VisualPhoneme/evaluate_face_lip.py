@@ -23,9 +23,9 @@ HEAD = Path("checkpoints/autoavsr-phone-C-pretrainall-20261207/best.pt")
 
 
 class AutoAvsrPhones(torch.nn.Module):
-    def __init__(self):
+    def __init__(self, head: Path = HEAD):
         super().__init__()
-        saved = torch.load(HEAD, map_location="cpu", weights_only=True)
+        saved = torch.load(head, map_location="cpu", weights_only=True)
         self.encoder = load_autoavsr_ctc(AUTOAVSR).encoder
         self.head = build_head({k: saved["config"].get(k) for k in ("upsample", "dropout", "context_layers", "hidden", "input_dropout")},
                                self.encoder.width)
@@ -48,8 +48,8 @@ class MouthClips(Clips):
 
 
 def load(run: str, view: str):
-    if run == "autoavsr":
-        return AutoAvsrPhones().cuda()
+    if "autoavsr" in (run, view):
+        return AutoAvsrPhones(HEAD if run == "autoavsr" else Path(run)).cuda()
     state = torch.load(Path(run) / "last.pt", map_location="cpu", weights_only=True)["model"]
     outputs = len(state["phones.bias"]) // 40
     if "encoder.after_norm.weight" in state:
@@ -62,7 +62,7 @@ def load(run: str, view: str):
 
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("runs", nargs="+", help="VIEW=CHECKPOINT_FOLDER, or autoavsr; differences are against the first")
+    parser.add_argument("runs", nargs="+", help="VIEW=CHECKPOINT_FOLDER, autoavsr or autoavsr=HEAD_FILE; differences are against the first")
     parser.add_argument("--set", choices=("seamless", "lrs3-test"), default="seamless")
     parser.add_argument("--clips", type=int, help="only the first N clips")
     parser.add_argument("--output", type=Path, help="keep the edits of every clip")
@@ -88,7 +88,7 @@ def main() -> None:
     for run in args.runs:
         view, _, folder = run.rpartition("=")
         name = view or "mouth"
-        edits = np.array(evaluate(load(folder, name), rows, root, 1600, {name: VIEWS[name]})[name])
+        edits = np.array(evaluate(load(folder, name), rows, root, 1600, {name: VIEWS.get(name, VIEWS["mouth"])})[name])
         print(f"{run}: PER {show(edits)}" + ("" if first is None else f"; minus the first {show(edits - first)}"), flush=True)
         first, kept[run] = edits if first is None else first, edits.tolist()
     if args.output:

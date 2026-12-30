@@ -2,7 +2,8 @@
 
 Writes ``<output>/<name>/features.npy`` (float16 [frames,768], clips
 concatenated in manifest order) and ``index.jsonl`` (clip id, offset, frames,
-phone ids). Inputs are 96x96 Auto-AVSR-style mouth crops (``npy-mouth`` rows).
+phone ids). Inputs are 96x96 Auto-AVSR-style mouth crops (``npy-mouth`` rows)
+or 144x144 aligned faces [1,frames,144,144], whose mouth part is cut out.
 """
 import argparse
 import hashlib
@@ -74,9 +75,9 @@ def main() -> None:
             started = time.monotonic()
             for start in range(0, len(order), args.batch_size):
                 indices = order[start:start + args.batch_size]
+                videos = [np.load(args.data_root / rows[index]["video"], allow_pickle=False) for index in indices]
                 videos = [autoavsr_video_transform(torch.from_numpy(
-                    np.load(args.data_root / rows[index]["video"], allow_pickle=False)))
-                    for index in indices]
+                    v[0, :, 46:142, 24:120].copy() if v.ndim == 4 else v)) for v in videos]
                 for index, video in zip(indices, videos):
                     if len(video) != int(rows[index]["frames"]):
                         raise ValueError(f"{rows[index]['clip_id']}: {len(video)} frames, "
