@@ -1740,3 +1740,19 @@ Declared next, before running:
   the two readers as we use them, not the two encoders. The trainer prints LRS3 test PER as for every earlier head; not used to decide.
 - **From scratch, long**, changed before any result: the TED-only run was stopped within its first pass and starts again with the same
   Seamless clips added (75 passes, `face-scratch-long-seamless-20261229`). Read at the end on dev and on batch 0001.
+
+### Fair opponent: ours is better on conversation, 2026-12-29
+
+`autoavsr-phone-C-pretrainall-seamless-20261229` (same 29,185 Seamless clips, listed four times; last step), all 5,070 clips of batch 0001, one read as declared:
+
+| | Greedy PER (95% CI) | minus ours |
+|---|---|---|
+| ours, `enc3-both-seamless` | **28.80%** (26.60-30.92) | |
+| phone head on Auto-AVSR + Seamless | 32.34% (29.96-34.60) | +3.54 (+3.05 to +4.04) |
+| phone head on Auto-AVSR, no Seamless | 36.38% (33.97-38.64) | +7.58 |
+
+- Declared rule met; ours is better in all 18 sessions. Auto-AVSR's encoder was frozen here and ours was trained, so this does not say which
+  encoder is better: fine-tuning Auto-AVSR's on the same clips was not tried.
+- One seed each; check clips come from the same dataset as the added training clips; phones, not words.
+- LRS3 test-select of the new head, last step: 25.87% (not used to decide).
+- `face-scratch-long-seamless-20261229` started at 19:24.
