@@ -1756,3 +1756,12 @@ Declared next, before running:
 - One seed each; check clips come from the same dataset as the added training clips; phones, not words.
 - LRS3 test-select of the new head, last step: 25.87% (not used to decide).
 - `face-scratch-long-seamless-20261229` started at 19:24.
+
+### Words from both readers through the same 9B: declaration, 2026-12-29
+
+Does the lower phone error of `enc3-both-seamless` become fewer wrong words? The five best phone paths (CTC beam 64) of our reader and of the
+Auto-AVSR head trained on the same Seamless clips go through the unchanged 9B phones-to-words LoRA (`decoder-qwen9b-headC-20261126`, never
+adapted to our reader) and its ranker. All 5,070 clips of batch 0001, one read, 95% CI from resampling the 18 sessions.
+Measure that decides: word error rate of the ranker's choice, ours minus the head's; better only if the CI lies below zero. Also printed: the
+top path alone, best of five, and Auto-AVSR's own word output (2026-12-16 beam; no conversation in its training), which is the honest word baseline.
+Transcripts are automatic. Not comparable with the 17.55% of the full system on LRS3.

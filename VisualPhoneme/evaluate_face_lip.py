@@ -7,15 +7,17 @@ an aligned face, so only for ``--view mouth`` models. 95% CIs resample recording
 """
 import argparse
 import json
+from multiprocessing import get_context
 from pathlib import Path
 
 import numpy as np
 import torch
 
 from VisualPhoneme import train_face_lip
+from VisualPhoneme.data import PHONEMES, ctc_prefix_beam_search
 from VisualPhoneme.finetune_autoavsr_encoder import load_autoavsr_ctc
 from VisualPhoneme.train_autoavsr_phone_head import build_head
-from VisualPhoneme.train_face_lip import MOUTH, VIEWS, Clips, FaceLipPhones, PretrainedPhones, evaluate
+from VisualPhoneme.train_face_lip import MOUTH, VIEWS, Clips, FaceLipPhones, PretrainedPhones, batches, collate, evaluate
 
 SEAMLESS = Path("datasets/seamless-interaction/prepared/batch0001-faces")
 ENCODER, AUTOAVSR = (Path("checkpoints/pretrained") / p for p in ("braven-large-selfsup/model.pth", "autoavsr/LRS3_V_WER19.1/model.pth"))
@@ -60,12 +62,37 @@ def load(run: str, view: str):
     return model.cuda()
 
 
+def beam(path: np.ndarray) -> list[dict]:
+    torch.set_num_threads(1)
+    found = ctc_prefix_beam_search(torch.from_numpy(path).double(), beam_width=64, top_n=5, token_top_k=12)
+    return [{"rank": rank, "phones": [PHONEMES[i - 1] for i in ids], "ctc_log_score": score} for rank, (ids, score) in enumerate(found, 1)]
+
+
+@torch.inference_mode()
+def save_paths(model, rows: list[dict], root: Path, view: str, output: Path) -> None:
+    """The five best phone paths of every clip, as the 9B decoder reads them (evaluate_llama_visual)."""
+    model.eval()
+    paths, shown = [None] * len(rows), torch.tensor(VIEWS.get(view, VIEWS["mouth"]), device="cuda").bool()
+    for video, lengths, _, _, indices, _ in torch.utils.data.DataLoader(
+            Clips(rows, root, False), batch_sampler=batches(rows, 1600, None), collate_fn=collate, num_workers=2):
+        with torch.autocast("cuda", dtype=torch.bfloat16):
+            out = model(video.cuda(), lengths.cuda(), shown.expand(len(video), 2)).cpu().numpy()
+        for slot, i in enumerate(indices):
+            paths[i] = out[slot, :int(lengths[slot]) * model.outputs]
+    output.parent.mkdir(parents=True, exist_ok=True)
+    with get_context("spawn").Pool(8) as pool, output.open("w") as handle:
+        for row, found in zip(rows, pool.imap(beam, paths, chunksize=16)):
+            handle.write(json.dumps({"clip_id": row["clip_id"], "reference_phones": row["phonemes"],
+                                     "reference_words": row["transcript"].split(), "phone_hypotheses": found}) + "\n")
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("runs", nargs="+", help="VIEW=CHECKPOINT_FOLDER, autoavsr or autoavsr=HEAD_FILE; differences are against the first")
     parser.add_argument("--set", choices=("seamless", "lrs3-test"), default="seamless")
     parser.add_argument("--clips", type=int, help="only the first N clips")
     parser.add_argument("--output", type=Path, help="keep the edits of every clip")
+    parser.add_argument("--paths", type=Path, help="only save the five best phone paths of the one run given, to this file")
     args = parser.parse_args()
     if args.set == "seamless":
         root = SEAMLESS
@@ -77,6 +104,9 @@ def main() -> None:
         rows = [r | {"crops": r["video"], "talk": r["clip_id"]} for r in map(json.loads, (root / "manifests/test.jsonl").open())]
         train_face_lip.Clips = MouthClips
     rows = rows[:args.clips]
+    if args.paths:
+        (run,), (view, _, folder) = args.runs, args.runs[0].rpartition("=")
+        return save_paths(load(folder, view or "mouth"), rows, root, view or "mouth", args.paths)
     phones = np.array([len(r["phonemes"]) for r in rows])
     group = np.unique([r["talk"] for r in rows], return_inverse=True)[1]
     rng = np.random.default_rng(0)
