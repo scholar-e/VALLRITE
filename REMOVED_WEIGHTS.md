@@ -90,3 +90,8 @@ training actually reads are kept.
 
 Kept as the only copies of original data: `datasets/lrs3/raw` (LRS3 is no longer officially downloadable),
 `datasets/lrs3/downloads` (`trainval.tar.gz`, `LRS3_landmarks.zip`), `datasets/grid-pilot/archives`.
+
+## Resume data of finished lip readers, 2026-12-31
+
+`last.pt` of `enc-mouth`, `enc2-both`, `enc2-mouth`, `enc2-both-large`, `enc2-mouth-large` (20261228) and `enc3-both-seamless-20261229` no longer
+holds the optimizer state (16.6 GB). All weights are kept (compared before replacing). Going on from one works with `--reader`, not by resuming the same run.
