@@ -90,11 +90,14 @@ def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("runs", nargs="+", help="VIEW=CHECKPOINT_FOLDER, autoavsr or autoavsr=HEAD_FILE; differences are against the first")
     parser.add_argument("--set", choices=("seamless", "lrs3-test"), default="seamless")
+    parser.add_argument("--index", type=Path, help="read the clips of this index.jsonl (full crop paths) instead of --set")
     parser.add_argument("--clips", type=int, help="only the first N clips")
     parser.add_argument("--output", type=Path, help="keep the edits of every clip")
     parser.add_argument("--paths", type=Path, help="only save the five best phone paths of the one run given, to this file")
     args = parser.parse_args()
-    if args.set == "seamless":
+    if args.index:
+        root, rows = args.index.parent, [json.loads(line) for line in args.index.open()]
+    elif args.set == "seamless":
         root = SEAMLESS
         rows = [r | {"crops": f"{path.parent.name}/{r['crops']}"} for path in sorted(root.glob("0*/index.jsonl"))
                 for r in map(json.loads, path.open())]
@@ -113,7 +116,7 @@ def main() -> None:
     weights = [np.bincount(rng.integers(0, group.max() + 1, group.max() + 1), minlength=group.max() + 1)[group] for _ in range(2000)]
     rate = lambda edits, w=1: 100 * (edits * w).sum() / (phones * w).sum()
     show = lambda edits: "%.2f%% (%.2f to %.2f)" % (rate(edits), *np.percentile([rate(edits, w) for w in weights], [2.5, 97.5]))
-    print(f"{args.set}: {len(rows)} clips, {group.max() + 1} groups, {phones.sum()} phones", flush=True)
+    print(f"{args.index or args.set}: {len(rows)} clips, {group.max() + 1} groups, {phones.sum()} phones", flush=True)
     first, kept = None, {}
     for run in args.runs:
         view, _, folder = run.rpartition("=")

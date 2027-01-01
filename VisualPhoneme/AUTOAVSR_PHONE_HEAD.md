@@ -1778,3 +1778,15 @@ Result, 2026-12-29 (`checkpoints/words-conversation-20261229`; 5,070 clips, 35,6
 - **Tie with Auto-AVSR's own word output**: +0.31 (-0.77 to +1.32), and that one never trained on conversation while ours did.
 - 4.7 points lie between the chosen and the best of our five sentences. The 9B LoRA was trained on LRS3 text and another reader's errors.
 - `face-scratch-long-seamless-20261229` resumed at 21:48 after pass 1.
+
+### 9B retrained on our reader's own mistakes: declaration, 2027-01-01
+
+The from-scratch run pauses after pass 38 for this and resumes afterwards (owner's decision).
+- **Real mistakes**: our reader has trained on the 29,185 Seamless clips, so two copies are made from `enc2-both-large` (no Seamless), each trained on one
+  half (no participant or session shared), 4 passes with clips listed four times; each reads the other half (`reader_error_rows.py`).
+- **9B**: `decoder-qwen9b-headC-20261126` goes on for 1 epoch, rate 1e-4, on those top paths with their transcripts plus 8,000 of its LRS3 rows.
+  600+ rows of whole groups of people held out for validation loss. Sentences of 4+ words that occur in batch 0001 are left out.
+- **Read once** on batch 0001 with the phone paths already saved on 2026-12-29 (reader `enc3-both-seamless`), ranker's choice of 5:
+  kept if new minus old 9B (41.21%) has its 95% CI below zero. Against Auto-AVSR's own words (40.90%): better only if that CI lies below zero.
+  The Auto-AVSR head's paths also go through the new 9B, to tell conversation text from fitting our reader; not used to decide.
+- This is the second look at batch 0001 words with this reader. LRS3 words are not measured here.
