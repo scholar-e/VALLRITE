@@ -1812,3 +1812,10 @@ For both 9Bs a sentence that hit the output limit may not be chosen. One read, C
 - retrained 9B kept if its word error rate minus the old 9B's has a 95% CI below zero;
 - better than Auto-AVSR's own words (same checkpoint and beam as 2026-12-16; never trained on conversation) only if that CI lies below zero.
 The numbers without the length rule are printed as well. The from-scratch run pauses between two passes for the GPU part.
+
+### Faster training, 2027-01-01
+
+- Heat stops took 27% of the time. GPU fans at 80% and a 400 W limit (set by the owner) ended them: 200 steps in 52 s instead of 65 s.
+- `AutoAvsrVisualFrontend` now runs its ResNet in channels-last layout: 12.7-12.9 thousand frames/s in a training-step benchmark against 6.9 and 9.7
+  thousand in two runs of the old one. `torch.compile` on top gave 2-5% more and was left out.
+- Same weights on dev after pass 39: 53.59% old layout, 53.58% new (rounding changes 131 of 1,549 clips). Used from pass 40 on.
