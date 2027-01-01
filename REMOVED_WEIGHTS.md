@@ -99,3 +99,7 @@ holds the optimizer state (16.6 GB). All weights are kept (compared before repla
 ## USR 2.0 Huge and Llama 3.2 3B, 2026-12-31
 
 Deleted with the owner's OK; neither is part of the current system. `tools/run-multiview` and the old 3B decoders need them downloaded again.
+
+## Reader copies for the 9B rows, 2027-01-01
+
+`last.pt` of `checkpoints/reader-errors-20270101/fold{0,1}` (8.4 GB); their phone paths are kept. About 50 minutes each to train again.

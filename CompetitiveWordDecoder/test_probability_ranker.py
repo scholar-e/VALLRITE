@@ -33,6 +33,11 @@ class RankerTests(unittest.TestCase):
         self.assertEqual(first['metrics']['probability_ranked']['wer'],1)
         self.assertEqual(second['metrics']['probability_ranked']['wer'],0)
 
+    def test_sentence_at_the_output_limit_is_chosen_only_when_all_are(self):
+        loop = candidate('you know you know',0,-1) | {'hit_generation_cap': True}
+        self.assertEqual(choose([loop,candidate('cat',-5,-5)])[0],1)
+        self.assertEqual(choose([loop])[0],0)
+
     def test_nonfinite_score_rejected(self):
         with self.assertRaises(ValueError):
             choose([candidate('cat',0,float('nan'))])

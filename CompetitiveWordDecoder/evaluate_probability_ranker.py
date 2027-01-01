@@ -28,9 +28,11 @@ def choose(candidates, length_normalized=False):
 
     The summed variant multiplies retained-path mass by conditional text likelihood.
     Length normalization is a predeclared diagnostic heuristic, not a posterior.
+    A sentence that hit the output limit is a loop ("you know you know ..."): only chosen when all did.
     """
     groups = {}
-    for index, item in enumerate(candidates):
+    finished = [pair for pair in enumerate(candidates) if not pair[1].get('hit_generation_cap')]
+    for index, item in finished or enumerate(candidates):
         decoder = item['decoder_log_probability']
         if length_normalized:
             decoder /= item['scored_tokens']

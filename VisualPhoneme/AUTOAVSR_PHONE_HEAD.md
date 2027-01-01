@@ -1819,3 +1819,26 @@ The numbers without the length rule are printed as well. The from-scratch run pa
 - `AutoAvsrVisualFrontend` now runs its ResNet in channels-last layout: 12.7-12.9 thousand frames/s in a training-step benchmark against 6.9 and 9.7
   thousand in two runs of the old one. `torch.compile` on top gave 2-5% more and was left out.
 - Same weights on dev after pass 39: 53.59% old layout, 53.58% new (rounding changes 131 of 1,549 clips). Used from pass 40 on.
+
+Result, 2027-01-01 (`checkpoints/words-fresh-20270101`; 7,647 clips, 51,841 words, 35 sessions, one read):
+
+| Word error rate (95% CI) | | retrained 9B minus this | sessions better |
+|---|---|---|---|
+| **ours + retrained 9B** | **40.62%** (37.97-43.34) | | |
+| ours + old 9B | 41.52% (38.86-44.13) | -0.90 (-1.20 to -0.57) | 28 of 35 |
+| Auto-AVSR's own words | 42.02% (38.99-44.94) | -1.39 (-2.36 to -0.42) | 23 of 35 |
+
+- **Both declared rules met**: the retrained 9B is kept, and our reader + 9B is ahead of Auto-AVSR's own words on conversation.
+- Limits: Auto-AVSR never trained on conversation, ours did, on clips of this same dataset. Our mouth encoder starts from BRAVEn's self-supervised weights.
+  Auto-AVSR gives its own beam's best sentence, without our 9B. Transcripts are automatic. One seed.
+- Without the length rule one looping sentence makes it 41.10%, minus old -0.47 (-1.51 to 0.00). The rule is now in `evaluate_probability_ranker.choose`.
+- Best of five: 36.43%, 4.19 points below the chosen one: the ranker leaves that much.
+
+### Next: declarations, 2027-01-01
+
+- **Retrained 9B on TED**: the five top phone paths of the pretrain-all Auto-AVSR head on the 1,321 LRS3 test clips, already decoded by the old 9B (34.96%
+  by the ranker), go through the new one once. It becomes the one 9B for both if the upper end of the 95% CI of new minus old (clips resampled) is below
+  +0.5 points, else it is for conversation only. No choice beyond that is made on test.
+- **More conversation for the reader** (`enc4`): `enc2-both-large` trained again by the recipe of `enc3-both-seamless`, with Seamless batches 0009-0013 added
+  to 0000 and 0002-0006, people and sessions of 0001, 0007 and 0008 left out, after the from-scratch run ends. Read once on the 7,647 clips above, PER;
+  better than `enc3` only if the 95% CI lies below zero. More clips also mean more steps, so it tests "more data, trained on", not data alone.
