@@ -1842,3 +1842,7 @@ Result, 2027-01-01 (`checkpoints/words-fresh-20270101`; 7,647 clips, 51,841 word
 - **More conversation for the reader** (`enc4`): `enc2-both-large` trained again by the recipe of `enc3-both-seamless`, with Seamless batches 0009-0013 added
   to 0000 and 0002-0006, people and sessions of 0001, 0007 and 0008 left out, after the from-scratch run ends. Read once on the 7,647 clips above, PER;
   better than `enc3` only if the 95% CI lies below zero. More clips also mean more steps, so it tests "more data, trained on", not data alone.
+
+Retrained 9B on TED, 2027-01-01 (`checkpoints/words-ted-20270101`; 1,321 clips, 9,863 words, ranker's choice of 5): 34.61% against 34.96%,
+-0.34 (-0.97 to +0.30). Upper end below +0.5, so `decoder-qwen9b-reader-20270101` is now the one 9B for TED and conversation. Not shown to be better on TED.
+The 17.55% full system was not rebuilt with it.
