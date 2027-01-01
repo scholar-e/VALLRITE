@@ -1790,3 +1790,25 @@ The from-scratch run pauses after pass 38 for this and resumes afterwards (owner
   kept if new minus old 9B (41.21%) has its 95% CI below zero. Against Auto-AVSR's own words (40.90%): better only if that CI lies below zero.
   The Auto-AVSR head's paths also go through the new 9B, to tell conversation text from fitting our reader; not used to decide.
 - This is the second look at batch 0001 words with this reader. LRS3 words are not measured here.
+
+Result, 2027-01-01 (`checkpoints/words-conversation-20270101`; 28,086 reader rows + 8,000 LRS3 rows; the two reader copies read their unseen
+halves at 28.42% and 28.95% PER, close to the 28.80% of the real reader on batch 0001):
+
+| Ranker's choice of 5, word error rate (95% CI) | old 9B | retrained 9B | retrained minus old |
+|---|---|---|---|
+| ours | 41.21% (38.31-43.88) | 41.13% (38.41-43.78) | -0.08 (-1.10 to +1.38) |
+| Auto-AVSR head with Seamless (diagnostic) | 45.55% | 44.10% | |
+
+- **Declared rule not met: the old 9B stays.** Against Auto-AVSR's own words (40.90%): +0.23 (-1.13 to +1.55), still a tie.
+- **After the fact**: the retrained 9B can loop ("you know you know ...") until the output limit: 23 of its 25,350 sentences, 1 for the old 9B. One such
+  sentence was chosen and alone costs 256 errors, 0.68 points. If a sentence that hit the limit may not be chosen (next best instead; changes
+  nothing for the old 9B): 40.45%, minus old -0.76 (-1.20 to -0.35), better in 15 of 18 sessions; minus Auto-AVSR's words -0.45 (-1.65 to +0.66).
+  The length rule was made after seeing these clips, so this is a reason to test again, not a result.
+
+### Retrained 9B on fresh conversation: declaration, 2027-01-01
+
+Seamless batches 0007 and 0008, never downloaded before; participants and sessions of batches 0000-0006 left out. Reader, both 9Bs and the ranker unchanged.
+For both 9Bs a sentence that hit the output limit may not be chosen. One read, CI from resampling sessions:
+- retrained 9B kept if its word error rate minus the old 9B's has a 95% CI below zero;
+- better than Auto-AVSR's own words (same checkpoint and beam as 2026-12-16; never trained on conversation) only if that CI lies below zero.
+The numbers without the length rule are printed as well. The from-scratch run pauses between two passes for the GPU part.

@@ -95,3 +95,7 @@ Kept as the only copies of original data: `datasets/lrs3/raw` (LRS3 is no longer
 
 `last.pt` of `enc-mouth`, `enc2-both`, `enc2-mouth`, `enc2-both-large`, `enc2-mouth-large` (20261228) and `enc3-both-seamless-20261229` no longer
 holds the optimizer state (16.6 GB). All weights are kept (compared before replacing). Going on from one works with `--reader`, not by resuming the same run.
+
+## USR 2.0 Huge and Llama 3.2 3B, 2026-12-31
+
+Deleted with the owner's OK; neither is part of the current system. `tools/run-multiview` and the old 3B decoders need them downloaded again.
