@@ -37,6 +37,7 @@ from VisualPhoneme.raven_encoder import RavenEncoder
 from VisualPhoneme.thermal import ThermalGuard
 from VisualPhoneme.train_autoavsr_phone_head import greedy_phones
 
+SAVE_SECONDS = 600  # a heat stop kills the run without saving
 LOGGER = logging.getLogger(__name__)
 INPUTS = {"face+lip": (1, 1), "lip": (0, 1), "face": (1, 0)}
 VIEWS = {"face": (0, 1), "mouth": (0, 1), "both": (1, 1)}  # of an aligned face; one model per view
@@ -337,13 +338,13 @@ def main() -> None:
                                    sorted(groups.items(), key=lambda item: -item[0][0])],
                                   lr=args.lr, betas=(0.9, 0.98), fused=True)
     per_pass = len(batches(train, args.frames, random.Random(0)))
-    total, first, step, started, last = args.passes * per_pass, 0, 0, time.monotonic(), args.output / "last.pt"
+    total, first, step, done, started, last = args.passes * per_pass, 0, 0, 0, time.monotonic(), args.output / "last.pt"
     if last.exists():
         state = torch.load(last, map_location="cpu", weights_only=True)
         model.load_state_dict(state["model"])
         optimizer.load_state_dict(state["optimizer"])
-        first, step = state["passes"], state["step"]
-        LOGGER.info("resumed after %d passes", first)
+        first, step, done = state["passes"], state["step"], state.get("done", 0)
+        LOGGER.info("resumed after %d passes and %d batches", first, done)
     elif args.init and not args.encoder:
         model.load_start(args.init)
         if args.view == "both":
@@ -354,6 +355,12 @@ def main() -> None:
     if (args.reader or args.init and not args.encoder) and not step:
         LOGGER.info("before training: dev PER %s", report(evaluate(model, dev, args.crops, args.frames, inputs)))
     choose = torch.tensor(list(inputs.values())).bool()
+
+    def save(passes: int, batches_done: int) -> None:
+        torch.save({"model": model.state_dict(), "optimizer": optimizer.state_dict(), "passes": passes, "step": step,
+                    "done": batches_done}, last.with_suffix(".tmp"))
+        last.with_suffix(".tmp").rename(last)
+
     stop = False
     with ThermalGuard(args.output, True):
         for number in range(first, args.passes):
@@ -361,7 +368,9 @@ def main() -> None:
             plan = batches(train, args.frames, rng)
             if number or args.init:
                 rng.shuffle(plan)
+            plan = plan[done:]  # a run stopped inside this pass goes on with the batches it has not seen
             losses, seen, clock = [], 0, time.monotonic()
+            saved = clock
             for video, lengths, targets, sizes, _, timing in DataLoader(Clips(train, args.crops, not args.overfit, transforms), num_workers=args.workers,
                                                                 batch_sampler=plan, collate_fn=collate, pin_memory=True):
                 progress = min(1.0, step / total)
@@ -384,6 +393,9 @@ def main() -> None:
                 if step % 200 == 0:
                     LOGGER.info("pass %d step %d/%d loss %.3f, %.0f frames/s", number + 1, step, total,
                                 torch.stack(losses[-200:]).mean(), seen / (time.monotonic() - clock))
+                if time.monotonic() - saved > SAVE_SECONDS:
+                    save(number, done + len(losses))
+                    saved = time.monotonic()
             scores = evaluate(model, dev, args.crops, args.frames, inputs)
             LOGGER.info("pass %d: dev PER %s", number + 1, report(scores))
             with (args.output / "dev.jsonl").open("a") as out:
@@ -391,9 +403,8 @@ def main() -> None:
                                      {name: sum(e) / phones for name, e in scores.items()}) + "\n")
             (args.output / "dev-clips.json").write_text(json.dumps(
                 {"clip_ids": [r["clip_id"] for r in dev], "phones": [len(r["phonemes"]) for r in dev], "edits": scores}))
-            torch.save({"model": model.state_dict(), "optimizer": optimizer.state_dict(), "passes": number + 1, "step": step},
-                       last.with_suffix(".tmp"))
-            last.with_suffix(".tmp").rename(last)
+            done = 0
+            save(number + 1, 0)
             if (args.output / "PAUSE").exists() or number + 1 == args.pause_after or time.monotonic() - started > 60 * args.max_minutes:
                 LOGGER.info("stopped after pass %d; run again to go on", number + 1)
                 stop = True
